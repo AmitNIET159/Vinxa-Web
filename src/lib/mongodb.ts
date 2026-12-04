@@ -5,6 +5,7 @@ import type {
   MeetingStatus,
   PersistedActionItem,
   PersistedDecisionItem,
+  PersistedHighlightItem,
   PersistedTranscriptItem,
 } from "@/types/meeting";
 
@@ -26,6 +27,7 @@ export interface MeetingDbDocument {
   createdAt: Date;
   updatedAt: Date;
   transcript: PersistedTranscriptItem[];
+  highlights?: PersistedHighlightItem[];
   speakerMappings?: Record<string, string>;
   summary: string | null;
   keyTakeaways?: string[];

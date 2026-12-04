@@ -42,6 +42,10 @@ import {
   formatSourceModeLabel,
 } from "@/lib/format";
 import {
+  associateHighlightsWithTranscript,
+  findTranscriptLineForTimestamp,
+} from "@/lib/meeting-view-model";
+import {
   MOCK_INTERIM_SNIPPETS,
   MOCK_TRANSCRIPT_SCRIPT,
 } from "@/lib/mock-transcript";
@@ -57,6 +61,7 @@ import type {
   AudioSourceMode,
   MeetingHighlight,
   MockMeeting,
+  PersistedHighlightItem,
   PersistedTranscriptItem,
   SignalKind,
 } from "@/types/meeting";
@@ -203,19 +208,44 @@ export function LiveRecordingWorkspace({
           signal: line.signal,
         }))
   );
-  const [highlightedIds, setHighlightedIds] = useState<Record<string, boolean>>(
-    {}
+  const [rawHighlights, setRawHighlights] = useState<PersistedHighlightItem[]>(
+    () =>
+      isPersisted
+        ? meeting.highlights.map((hl) => ({
+            id: hl.id,
+            timestampMs: hl.timestampMs ?? hl.timestampSec * 1000,
+            transcriptId: hl.transcriptId ?? null,
+            createdAt: hl.createdAt ?? new Date().toISOString(),
+          }))
+        : []
   );
-  const [highlights, setHighlights] = useState<MeetingHighlight[]>([]);
   const [interimIndex, setInterimIndex] = useState(0);
   const [isAutoScroll, setIsAutoScroll] = useState(true);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [pulseLineId, setPulseLineId] = useState<string | null>(null);
+  const [isBookmarkPulsing, setIsBookmarkPulsing] = useState(false);
   const [isEnding, setIsEnding] = useState(false);
   const [persistError, setPersistError] = useState<string | null>(null);
   const pendingTurnsForRetryRef = useRef<PersistedTranscriptItem[] | null>(
     null
   );
+  const latestRawHighlightsRef =
+    useRef<PersistedHighlightItem[]>(rawHighlights);
+  const recordingStartedAtRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    latestRawHighlightsRef.current = rawHighlights;
+  }, [rawHighlights]);
+
+  useEffect(() => {
+    if (isRecording) {
+      if (recordingStartedAtRef.current === null) {
+        recordingStartedAtRef.current = Date.now() - elapsedSec * 1000;
+      }
+    } else {
+      recordingStartedAtRef.current = null;
+    }
+  }, [elapsedSec, isRecording]);
 
   const scriptCursorRef = useRef(2);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -255,11 +285,65 @@ export function LiveRecordingWorkspace({
     return () => clearInterval(streamInterval);
   }, [isPersisted, isRecording, elapsedSec, appendNextMockLine]);
 
+  const activeTranscriptForHighlights: PersistedTranscriptItem[] = useMemo(() => {
+    if (isPersisted) {
+      return finalTurns;
+    }
+    return mockEntries.map((item) => ({
+      id: item.id,
+      speaker: item.speaker,
+      text: item.text,
+      startMs: item.timestampSec * 1000,
+      endMs: item.timestampSec * 1000,
+    }));
+  }, [finalTurns, isPersisted, mockEntries]);
+
+  const reconciledRawHighlights = useMemo(
+    () =>
+      associateHighlightsWithTranscript(
+        rawHighlights,
+        activeTranscriptForHighlights
+      ),
+    [activeTranscriptForHighlights, rawHighlights]
+  );
+
+  const highlights: MeetingHighlight[] = useMemo(() => {
+    const byId = new Map(
+      activeTranscriptForHighlights.map((line) => [line.id, line])
+    );
+    return reconciledRawHighlights.map((hl) => {
+      const matched = hl.transcriptId ? byId.get(hl.transcriptId) : undefined;
+      return {
+        id: hl.id,
+        timestampSec: Math.max(0, Math.floor(hl.timestampMs / 1000)),
+        timestampMs: hl.timestampMs,
+        transcriptId: matched?.id ?? hl.transcriptId ?? null,
+        createdAt: hl.createdAt,
+        speaker: matched
+          ? resolveSpeakerDisplayName(matched.speaker, meeting.speakerMappings)
+          : "Live Bookmark",
+        text:
+          matched?.text ??
+          "Moment bookmarked — linking to nearest finalized speech turn…",
+      };
+    });
+  }, [
+    activeTranscriptForHighlights,
+    meeting.speakerMappings,
+    reconciledRawHighlights,
+  ]);
+
   const entries: TimelineEntry[] = useMemo(() => {
+    const highlightedSet = new Set(
+      reconciledRawHighlights
+        .map((item) => item.transcriptId)
+        .filter((value): value is string => typeof value === "string")
+    );
+
     if (!isPersisted) {
       return mockEntries.map((item) => ({
         ...item,
-        isHighlighted: item.isHighlighted || Boolean(highlightedIds[item.id]),
+        isHighlighted: item.isHighlighted || highlightedSet.has(item.id),
       }));
     }
 
@@ -269,9 +353,9 @@ export function LiveRecordingWorkspace({
       speakerUncertain: turn.speakerUncertain,
       text: turn.text,
       timestampSec: Math.floor(turn.startMs / 1000),
-      isHighlighted: Boolean(highlightedIds[turn.id]),
+      isHighlighted: highlightedSet.has(turn.id),
     }));
-  }, [finalTurns, highlightedIds, isPersisted, mockEntries]);
+  }, [finalTurns, isPersisted, mockEntries, reconciledRawHighlights]);
 
   const detectedLiveSpeakers = useMemo(() => {
     if (!isPersisted) return [];
@@ -313,48 +397,136 @@ export function LiveRecordingWorkspace({
     }, 900);
   };
 
+  const canHighlight = isPersisted
+    ? isRecording || entries.length > 0
+    : entries.length > 0;
+
+  const persistHighlightsSnapshot = useCallback(
+    async (nextHighlights: PersistedHighlightItem[]) => {
+      if (!isPersisted) return;
+      const ownerToken = getOwnerToken(meeting.id)?.trim() ?? "";
+      if (!ownerToken) return;
+
+      const reconciled = associateHighlightsWithTranscript(
+        nextHighlights,
+        finalTurns
+      );
+      try {
+        await fetch(`/api/meetings/${meeting.id}`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            ownerToken,
+            highlights: reconciled,
+          }),
+        });
+      } catch {
+        // Reconciled highlights will also be saved on End & Summarize.
+      }
+    },
+    [finalTurns, isPersisted, meeting.id]
+  );
+
   const handleHighlightMoment = useCallback(
     (specificLineId?: string) => {
-      const targetEntry = specificLineId
-        ? entries.find((item) => item.id === specificLineId)
-        : entries[entries.length - 1];
+      if (!specificLineId && !canHighlight) return;
 
-      if (!targetEntry) return;
+      const nowIso = new Date().toISOString();
+      const targetTurn = specificLineId
+        ? activeTranscriptForHighlights.find(
+            (item) => item.id === specificLineId
+          )
+        : undefined;
 
-      const highlightRecord: MeetingHighlight = {
+      const immediateTimestampMs = targetTurn
+        ? targetTurn.startMs
+        : recordingStartedAtRef.current !== null
+          ? Math.max(0, Date.now() - recordingStartedAtRef.current)
+          : Math.max(
+              0,
+              elapsedSec * 1000,
+              activeTranscriptForHighlights[
+                activeTranscriptForHighlights.length - 1
+              ]?.endMs ?? 0
+            );
+
+      const nearestExisting =
+        targetTurn ??
+        (!isRecording
+          ? findTranscriptLineForTimestamp(
+              activeTranscriptForHighlights,
+              immediateTimestampMs
+            )
+          : undefined);
+
+      const nextRecord: PersistedHighlightItem = {
         id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        timestampSec: elapsedSec,
-        speaker: targetEntry.speaker,
-        text: targetEntry.text,
+        timestampMs: Math.round(immediateTimestampMs),
+        transcriptId: nearestExisting?.id ?? null,
+        createdAt: nowIso,
       };
 
-      setHighlightedIds((prev) => ({ ...prev, [targetEntry.id]: true }));
-      setPulseLineId(targetEntry.id);
-      setHighlights((prev) => [highlightRecord, ...prev]);
-      setSaveNotice(`Bookmarked @ ${formatShortTimestamp(elapsedSec)}`);
+      const nextList = [nextRecord, ...latestRawHighlightsRef.current];
+      latestRawHighlightsRef.current = nextList;
+      setRawHighlights(nextList);
+
+      setIsBookmarkPulsing(true);
+      if (nearestExisting) {
+        setPulseLineId(nearestExisting.id);
+      }
+      setSaveNotice(
+        `Bookmarked @ ${formatShortTimestamp(Math.floor(immediateTimestampMs / 1000))}`
+      );
+
+      void persistHighlightsSnapshot(nextList);
 
       setTimeout(() => {
-        setPulseLineId((curr) => (curr === targetEntry.id ? null : curr));
+        setIsBookmarkPulsing(false);
+        if (nearestExisting) {
+          setPulseLineId((curr) =>
+            curr === nearestExisting.id ? null : curr
+          );
+        }
         setSaveNotice((curr) =>
           curr?.startsWith("Bookmarked") ? null : curr
         );
-      }, 1800);
+      }, 1500);
     },
-    [elapsedSec, entries]
+    [
+      activeTranscriptForHighlights,
+      canHighlight,
+      elapsedSec,
+      isRecording,
+      persistHighlightsSnapshot,
+    ]
   );
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) {
+        return;
+      }
       if (event.key.toLowerCase() !== "h") return;
-      const tag = (event.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (!canHighlight) return;
       event.preventDefault();
       handleHighlightMoment();
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleHighlightMoment]);
+  }, [canHighlight, handleHighlightMoment]);
 
   const saveTranscript = async (
     turnsToPersist: PersistedTranscriptItem[]
@@ -379,6 +551,11 @@ export function LiveRecordingWorkspace({
       endMs: item.endMs,
     }));
 
+    const reconciledHighlights = associateHighlightsWithTranscript(
+      latestRawHighlightsRef.current,
+      safePayload
+    );
+
     try {
       const response = await fetch(`/api/meetings/${meeting.id}`, {
         method: "PATCH",
@@ -388,6 +565,7 @@ export function LiveRecordingWorkspace({
         body: JSON.stringify({
           ownerToken,
           transcript: safePayload,
+          highlights: reconciledHighlights,
           status: "processing",
         }),
       });
@@ -591,12 +769,18 @@ export function LiveRecordingWorkspace({
             <Button
               type="button"
               onClick={() => handleHighlightMoment()}
-              disabled={entries.length === 0}
-              className="h-10 rounded-xl border border-ink/20 bg-lime px-4 text-xs font-semibold text-ink hover:bg-lime/85 disabled:opacity-45"
+              disabled={!canHighlight}
+              aria-label="Highlight Moment (Keyboard shortcut: H)"
+              aria-keyshortcuts="h"
+              title="Bookmark current timestamp (Shortcut: H)"
+              className={cn(
+                "h-10 rounded-xl border border-ink/20 bg-lime px-4 text-xs font-semibold text-ink hover:bg-lime/85 disabled:opacity-45",
+                isBookmarkPulsing && "animate-highlight-ring"
+              )}
             >
               <Bookmark className="size-3.5" />
               <span>Highlight Moment</span>
-              <kbd className="hidden rounded border border-ink/20 bg-white/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink sm:inline-block">
+              <kbd className="rounded border border-ink/20 bg-white/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-ink">
                 H
               </kbd>
             </Button>
@@ -1128,7 +1312,12 @@ export function LiveRecordingWorkspace({
             tabAnalyser={tabAnalyser}
           />
 
-          <Card className="rounded-[16px] border border-border bg-white py-0 shadow-[0_1px_3px_rgba(16,42,44,0.05)]">
+          <Card
+            className={cn(
+              "rounded-[16px] border border-border bg-white py-0 shadow-[0_1px_3px_rgba(16,42,44,0.05)]",
+              isBookmarkPulsing && "animate-highlight-ring"
+            )}
+          >
             <CardHeader className="flex flex-row items-center justify-between border-b border-border px-5 py-4">
               <div className="flex items-center gap-2">
                 <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-lime text-ink">
@@ -1157,9 +1346,16 @@ export function LiveRecordingWorkspace({
                 </div>
               ) : (
                 highlights.map((item) => (
-                  <div
+                  <button
                     key={item.id}
-                    className="rounded-xl border border-ink/15 bg-lime/25 px-3.5 py-2.5"
+                    type="button"
+                    disabled={!item.transcriptId}
+                    onClick={() => {
+                      if (item.transcriptId) {
+                        scrollToLine(item.transcriptId);
+                      }
+                    }}
+                    className="block w-full rounded-xl border border-ink/15 bg-lime/25 px-3.5 py-2.5 text-left transition-colors hover:border-ink/35 disabled:cursor-default"
                   >
                     <div className="flex items-center justify-between text-[11px] font-medium text-ink-muted">
                       <span className="font-semibold text-ink">
@@ -1172,7 +1368,7 @@ export function LiveRecordingWorkspace({
                     <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-ink">
                       {item.text}
                     </p>
-                  </div>
+                  </button>
                 ))
               )}
             </CardContent>

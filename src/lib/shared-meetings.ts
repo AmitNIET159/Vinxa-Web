@@ -7,6 +7,7 @@ import { getMeetingsCollection, isMongoConfigured } from "@/lib/mongodb";
 import type {
   PersistedActionItem,
   PersistedDecisionItem,
+  PersistedHighlightItem,
   PersistedTranscriptItem,
   SharedMeetingDTO,
 } from "@/types/meeting";
@@ -15,6 +16,7 @@ interface SharedMeetingProjection {
   title: string;
   createdAt: Date;
   transcript?: PersistedTranscriptItem[];
+  highlights?: PersistedHighlightItem[];
   speakerMappings?: Record<string, string>;
   summary?: string | null;
   keyTakeaways?: string[];
@@ -43,6 +45,7 @@ export async function getSharedMeetingByToken(
           title: 1,
           createdAt: 1,
           transcript: 1,
+          highlights: 1,
           speakerMappings: 1,
           summary: 1,
           keyTakeaways: 1,
@@ -61,7 +64,8 @@ export async function getSharedMeetingByToken(
       transcript,
       Array.isArray(doc.decisions) ? doc.decisions : [],
       Array.isArray(doc.actionItems) ? doc.actionItems : [],
-      doc.speakerMappings
+      doc.speakerMappings,
+      Array.isArray(doc.highlights) ? doc.highlights : []
     );
 
     return {
@@ -77,7 +81,7 @@ export async function getSharedMeetingByToken(
       takeaways: Array.isArray(doc.keyTakeaways) ? doc.keyTakeaways : [],
       decisions: mapped.decisions,
       actionItems: mapped.actionItems,
-      highlights: [],
+      highlights: mapped.highlights,
       transcript: mapped.transcript,
     };
   } catch {

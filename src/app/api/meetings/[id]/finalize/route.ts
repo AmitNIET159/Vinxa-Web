@@ -5,6 +5,7 @@ import {
   generateMeetingNotesFromTranscript,
 } from "@/lib/gemini-notes";
 import { toMeetingDetailDTO } from "@/lib/meeting-serializers";
+import { associateHighlightsWithTranscript } from "@/lib/meeting-view-model";
 import {
   getMeetingsCollection,
   MongoNotConfiguredError,
@@ -122,6 +123,11 @@ export async function POST(
           status: { $ne: "ready" as const },
         };
 
+    const reconciledHighlights = associateHighlightsWithTranscript(
+      Array.isArray(existing.highlights) ? existing.highlights : [],
+      transcript
+    );
+
     const updated = await collection.findOneAndUpdate(
       updateFilter,
       {
@@ -130,6 +136,7 @@ export async function POST(
           keyTakeaways: generated.keyTakeaways,
           decisions: generated.decisions,
           actionItems: generated.actionItems,
+          highlights: reconciledHighlights,
           status: "ready",
           updatedAt: now,
         },

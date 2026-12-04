@@ -8,9 +8,11 @@ import {
 } from "@/lib/speakers";
 import type {
   MeetingDetailDTO,
+  MeetingHighlight,
   MockMeeting,
   PersistedActionItem,
   PersistedDecisionItem,
+  PersistedHighlightItem,
   PersistedTranscriptItem,
   SharedMeetingDTO,
 } from "@/types/meeting";
@@ -66,13 +68,70 @@ export function computeDurationSecFromTranscript(
   return maxMs > 0 ? Math.floor(maxMs / 1000) : 0;
 }
 
+export function associateHighlightsWithTranscript(
+  highlights: PersistedHighlightItem[],
+  transcript: PersistedTranscriptItem[]
+): PersistedHighlightItem[] {
+  if (!Array.isArray(highlights) || highlights.length === 0) {
+    return [];
+  }
+
+  return highlights.map((hl) => {
+    const directMatch =
+      typeof hl.transcriptId === "string" && hl.transcriptId.trim().length > 0
+        ? transcript.find((line) => line.id === hl.transcriptId)
+        : undefined;
+    const matched =
+      directMatch ?? findTranscriptLineForTimestamp(transcript, hl.timestampMs);
+
+    return {
+      id: hl.id,
+      timestampMs: hl.timestampMs,
+      transcriptId: matched?.id ?? null,
+      createdAt: hl.createdAt,
+    };
+  });
+}
+
 export function mapPersistedSections(
   transcript: PersistedTranscriptItem[],
   decisions: PersistedDecisionItem[],
   actionItems: PersistedActionItem[],
-  rawSpeakerMappings?: Record<string, string>
+  rawSpeakerMappings?: Record<string, string>,
+  rawHighlights?: PersistedHighlightItem[]
 ) {
   const speakerMappings = sanitizeSpeakerMappings(rawSpeakerMappings);
+  const reconciledHighlights = associateHighlightsWithTranscript(
+    Array.isArray(rawHighlights) ? rawHighlights : [],
+    transcript
+  );
+  const highlightedTranscriptIds = new Set(
+    reconciledHighlights
+      .map((item) => item.transcriptId)
+      .filter((value): value is string => typeof value === "string")
+  );
+  const transcriptById = new Map(transcript.map((item) => [item.id, item]));
+
+  const highlights: MeetingHighlight[] = reconciledHighlights.map((hl) => {
+    const matched = hl.transcriptId
+      ? transcriptById.get(hl.transcriptId)
+      : undefined;
+    const speakerLabel = matched?.speaker
+      ? resolveSpeakerDisplayName(matched.speaker, speakerMappings)
+      : "Bookmarked Moment";
+
+    return {
+      id: hl.id,
+      timestampSec: Math.max(0, Math.floor(hl.timestampMs / 1000)),
+      timestampMs: hl.timestampMs,
+      transcriptId: matched?.id ?? null,
+      createdAt: hl.createdAt,
+      speaker: speakerLabel,
+      text:
+        matched?.text ??
+        "Bookmarked during live capture (no finalized transcript line recorded near this timestamp).",
+    };
+  });
 
   const speakers = DIARIZED_SPEAKER_LABELS.filter((label) =>
     Boolean(speakerMappings[label])
@@ -84,6 +143,7 @@ export function mapPersistedSections(
   return {
     speakerMappings,
     speakers,
+    highlights,
     decisions: decisions.map((decision) => {
       const matched = findTranscriptLineForTimestamp(
         transcript,
@@ -133,6 +193,9 @@ export function mapPersistedSections(
         timestampSec: Math.floor(item.startMs / 1000),
         startMs: item.startMs,
         endMs: item.endMs,
+        ...(highlightedTranscriptIds.has(item.id)
+          ? { isHighlighted: true }
+          : {}),
       };
     }),
   };
@@ -144,7 +207,8 @@ export function detailToViewModel(detail: MeetingDetailDTO): MockMeeting {
     transcript,
     detail.decisions ?? [],
     detail.actionItems ?? [],
-    detail.speakerMappings
+    detail.speakerMappings,
+    detail.highlights ?? []
   );
 
   return {
@@ -162,7 +226,7 @@ export function detailToViewModel(detail: MeetingDetailDTO): MockMeeting {
     takeaways: detail.keyTakeaways ?? [],
     decisions: mapped.decisions,
     actionItems: mapped.actionItems,
-    highlights: [],
+    highlights: mapped.highlights,
     transcript: mapped.transcript,
   };
 }

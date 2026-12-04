@@ -375,6 +375,82 @@ export function PersistedMeetingLoader({
     [meetingId, state]
   );
 
+  const handleDeleteHighlight = useCallback(
+    async (highlightId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (state.kind !== "ready") {
+        return { ok: false, error: "Meeting is not loaded yet." };
+      }
+
+      const ownerToken = getOwnerToken(meetingId)?.trim() ?? "";
+      if (!ownerToken) {
+        return {
+          ok: false,
+          error:
+            "You can only delete highlights from the browser that created this meeting.",
+        };
+      }
+
+      const remaining = state.meeting.highlights
+        .filter((item) => item.id !== highlightId)
+        .map((item) => ({
+          id: item.id,
+          timestampMs: item.timestampMs ?? item.timestampSec * 1000,
+          transcriptId: item.transcriptId ?? null,
+          createdAt: item.createdAt ?? new Date().toISOString(),
+        }));
+
+      try {
+        const patchRes = await fetch(`/api/meetings/${meetingId}`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            ownerToken,
+            highlights: remaining,
+          }),
+        });
+
+        const patchData = (await patchRes.json().catch(() => ({}))) as {
+          meeting?: MeetingDetailDTO;
+          error?: string;
+        };
+
+        if (!isMountedRef.current) {
+          return { ok: true };
+        }
+
+        if (patchRes.status === 403) {
+          return {
+            ok: false,
+            error:
+              "You can only delete highlights from the browser that created this meeting.",
+          };
+        }
+
+        if (!patchRes.ok || !patchData.meeting) {
+          return {
+            ok: false,
+            error: patchData.error ?? "Unable to delete highlight.",
+          };
+        }
+
+        setState({
+          kind: "ready",
+          meeting: detailToViewModel(patchData.meeting),
+        });
+
+        return { ok: true };
+      } catch {
+        return {
+          ok: false,
+          error: "Network error while deleting highlight.",
+        };
+      }
+    },
+    [meetingId, state]
+  );
+
   if (state.kind === "loading") {
     return (
       <div className="min-h-screen bg-ivory" aria-busy="true">
@@ -447,6 +523,7 @@ export function PersistedMeetingLoader({
       onShareStateChange={handleShareStateChange}
       onSaveSpeakerMappings={handleSaveSpeakerMappings}
       onUpdateTranscriptSpeaker={handleUpdateTranscriptSpeaker}
+      onDeleteHighlight={handleDeleteHighlight}
     />
   );
 }

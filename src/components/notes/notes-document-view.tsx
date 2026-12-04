@@ -12,6 +12,7 @@ import {
   MonitorSpeaker,
   RotateCcw,
   Search,
+  Trash2,
   User,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -51,6 +52,9 @@ interface NotesDocumentViewProps {
     lineId: string,
     speaker: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteHighlight?: (
+    highlightId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export function NotesDocumentView({
@@ -60,6 +64,7 @@ export function NotesDocumentView({
   onRetryFinalize,
   onSaveSpeakerMappings,
   onUpdateTranscriptSpeaker,
+  onDeleteHighlight,
 }: NotesDocumentViewProps) {
   const [completedOverrides, setCompletedOverrides] = useState<
     Record<string, boolean>
@@ -81,8 +86,27 @@ export function NotesDocumentView({
   );
   const [updatingLineId, setUpdatingLineId] = useState<string | null>(null);
   const [speakerEditError, setSpeakerEditError] = useState<string | null>(null);
+  const [deletingHighlightId, setDeletingHighlightId] = useState<string | null>(
+    null
+  );
+  const [highlightDeleteError, setHighlightDeleteError] = useState<
+    string | null
+  >(null);
 
   const lineRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  async function handleRemoveHighlight(highlightId: string) {
+    if (!onDeleteHighlight || deletingHighlightId === highlightId) return;
+    setDeletingHighlightId(highlightId);
+    setHighlightDeleteError(null);
+    const result = await onDeleteHighlight(highlightId);
+    setDeletingHighlightId(null);
+    if (!result.ok) {
+      setHighlightDeleteError(
+        result.error ?? "Unable to remove highlight."
+      );
+    }
+  }
 
   async function handleLineSpeakerChange(lineId: string, nextSpeaker: string) {
     if (!onUpdateTranscriptSpeaker || updatingLineId === lineId) return;
@@ -516,6 +540,16 @@ export function NotesDocumentView({
                 </span>
               </CardHeader>
               <CardContent className="space-y-3 px-6">
+                {highlightDeleteError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-ink/25 bg-ivory px-3 py-2 text-xs font-medium text-ink"
+                  >
+                    <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-ink" />
+                    <span>{highlightDeleteError}</span>
+                  </div>
+                )}
+
                 {meeting.highlights.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-border bg-ivory px-4 py-4 text-sm text-ink-muted">
                     No highlighted moments saved for this session.
@@ -526,13 +560,43 @@ export function NotesDocumentView({
                       key={hl.id}
                       className="rounded-xl border border-ink/15 bg-lime/25 px-4 py-3"
                     >
-                      <div className="flex items-center justify-between text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <span className="font-semibold text-ink">
                           {hl.speaker}
                         </span>
-                        <span className="font-mono text-ink-muted">
-                          @ {formatShortTimestamp(hl.timestampSec)}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              jumpToTranscript({
+                                transcriptId: hl.transcriptId ?? undefined,
+                                timestampMs: hl.timestampMs,
+                                timestampSec: hl.timestampSec,
+                              })
+                            }
+                            aria-label={`Jump to transcript at ${formatShortTimestamp(hl.timestampSec)}`}
+                            className="rounded-lg border border-border bg-white px-2.5 py-0.5 font-mono text-xs font-medium text-ink transition-colors hover:border-aqua hover:bg-aqua/10"
+                          >
+                            @ {formatShortTimestamp(hl.timestampSec)}
+                          </button>
+
+                          {!readOnly && onDeleteHighlight && (
+                            <button
+                              type="button"
+                              disabled={deletingHighlightId === hl.id}
+                              onClick={() => void handleRemoveHighlight(hl.id)}
+                              aria-label={`Delete highlight at ${formatShortTimestamp(hl.timestampSec)}`}
+                              title="Remove highlight"
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-border bg-white text-ink-muted transition-colors hover:border-ink/35 hover:text-ink disabled:opacity-50"
+                            >
+                              {deletingHighlightId === hl.id ? (
+                                <Loader2 className="size-3 animate-spin" />
+                              ) : (
+                                <Trash2 className="size-3" />
+                              )}
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <p className="mt-1.5 text-sm leading-relaxed text-ink">
                         &ldquo;{hl.text}&rdquo;

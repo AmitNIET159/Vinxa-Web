@@ -55,6 +55,9 @@ interface PostMeetingNotesProps {
     lineId: string,
     speaker: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteHighlight?: (
+    highlightId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 function extractShareTokenFromUrl(shareUrl: string): string | null {
@@ -118,6 +121,14 @@ function buildMarkdownPreview(meeting: MockMeeting): string {
         )
       : ["_No action items recorded yet._"]),
     ``,
+    `## Highlighted Moments`,
+    ...(meeting.highlights.length > 0
+      ? meeting.highlights.map(
+          (hl) =>
+            `- [@ ${formatShortTimestamp(hl.timestampSec)}] **${hl.speaker}**: "${hl.text}"`
+        )
+      : ["_No highlighted moments saved yet._"]),
+    ``,
     `## Transcript`,
     ...(meeting.transcript.length > 0
       ? meeting.transcript.map((line) => {
@@ -143,6 +154,7 @@ export function PostMeetingNotes({
   onShareStateChange,
   onSaveSpeakerMappings,
   onUpdateTranscriptSpeaker,
+  onDeleteHighlight,
 }: PostMeetingNotesProps) {
   const router = useRouter();
   const [shareOpen, setShareOpen] = useState(false);
@@ -507,6 +519,7 @@ export function PostMeetingNotes({
           onUpdateTranscriptSpeaker={
             isPersisted ? onUpdateTranscriptSpeaker : undefined
           }
+          onDeleteHighlight={isPersisted ? onDeleteHighlight : undefined}
         />
       </main>
 

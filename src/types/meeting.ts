@@ -4,9 +4,19 @@ export type MeetingStatus = "recording" | "processing" | "ready" | "completed";
 
 export type SignalKind = "decision" | "action_item" | "question";
 
+export interface PersistedHighlightItem {
+  id: string;
+  timestampMs: number;
+  transcriptId: string | null;
+  createdAt: string;
+}
+
 export interface MeetingHighlight {
   id: string;
   timestampSec: number;
+  timestampMs?: number;
+  transcriptId?: string | null;
+  createdAt?: string;
   speaker: string;
   text: string;
 }
@@ -126,6 +136,7 @@ export interface MeetingDetailDTO {
   createdAt: string;
   updatedAt: string;
   transcript: PersistedTranscriptItem[];
+  highlights: PersistedHighlightItem[];
   speakerMappings?: Record<string, string>;
   summary: string | null;
   keyTakeaways: string[];

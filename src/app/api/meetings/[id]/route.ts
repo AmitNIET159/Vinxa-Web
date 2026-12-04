@@ -1,13 +1,18 @@
 import { ObjectId } from "mongodb";
 import { NextResponse, type NextRequest } from "next/server";
 import { toMeetingDetailDTO } from "@/lib/meeting-serializers";
+import { associateHighlightsWithTranscript } from "@/lib/meeting-view-model";
 import {
   getMeetingsCollection,
   MongoNotConfiguredError,
 } from "@/lib/mongodb";
 import { tokensMatch } from "@/lib/owner-token-server";
 import { sanitizeSpeakerMappings } from "@/lib/speakers";
-import type { MeetingStatus, PersistedTranscriptItem } from "@/types/meeting";
+import type {
+  MeetingStatus,
+  PersistedHighlightItem,
+  PersistedTranscriptItem,
+} from "@/types/meeting";
 
 const VALID_STATUSES: MeetingStatus[] = [
   "recording",
@@ -123,6 +128,92 @@ function sanitizeTranscriptItems(
   return { ok: true, items: sanitized };
 }
 
+function sanitizeHighlightItems(
+  rawHighlights: unknown
+): { ok: true; items: PersistedHighlightItem[] } | { ok: false; error: string } {
+  if (!Array.isArray(rawHighlights)) {
+    return { ok: false, error: "highlights must be an array." };
+  }
+
+  if (rawHighlights.length > 200) {
+    return {
+      ok: false,
+      error: "highlights exceeds maximum allowed length (200 entries).",
+    };
+  }
+
+  const sanitized: PersistedHighlightItem[] = [];
+  for (let index = 0; index < rawHighlights.length; index++) {
+    const raw = rawHighlights[index];
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return {
+        ok: false,
+        error: `highlights[${index}] must be an object.`,
+      };
+    }
+
+    const entry = raw as {
+      id?: unknown;
+      timestampMs?: unknown;
+      transcriptId?: unknown;
+      createdAt?: unknown;
+    };
+
+    const id = typeof entry.id === "string" ? entry.id.trim() : "";
+    const timestampMs = entry.timestampMs;
+    const rawTranscriptId = entry.transcriptId;
+    const rawCreatedAt =
+      typeof entry.createdAt === "string" ? entry.createdAt.trim() : "";
+
+    if (!id || id.length > 100) {
+      return {
+        ok: false,
+        error: `highlights[${index}].id must be a non-empty string (<= 100 chars).`,
+      };
+    }
+
+    if (
+      typeof timestampMs !== "number" ||
+      !Number.isFinite(timestampMs) ||
+      timestampMs < 0
+    ) {
+      return {
+        ok: false,
+        error: `highlights[${index}].timestampMs must be a non-negative finite number.`,
+      };
+    }
+
+    let transcriptId: string | null = null;
+    if (rawTranscriptId !== null && rawTranscriptId !== undefined) {
+      if (
+        typeof rawTranscriptId !== "string" ||
+        rawTranscriptId.trim().length === 0 ||
+        rawTranscriptId.trim().length > 100
+      ) {
+        return {
+          ok: false,
+          error: `highlights[${index}].transcriptId must be null or a valid string ID.`,
+        };
+      }
+      transcriptId = rawTranscriptId.trim();
+    }
+
+    const parsedCreatedAt = rawCreatedAt ? Date.parse(rawCreatedAt) : NaN;
+    const createdAt = Number.isFinite(parsedCreatedAt)
+      ? new Date(parsedCreatedAt).toISOString()
+      : new Date().toISOString();
+
+    sanitized.push({
+      id,
+      timestampMs: Math.round(timestampMs),
+      transcriptId,
+      createdAt,
+    });
+  }
+
+  return { ok: true, items: sanitized };
+}
+
 export async function GET(
   _req: NextRequest,
   ctx: RouteContext<"/api/meetings/[id]">
@@ -196,6 +287,7 @@ export async function PATCH(
   const payload = body as {
     ownerToken?: unknown;
     transcript?: unknown;
+    highlights?: unknown;
     speakerMappings?: unknown;
     status?: unknown;
   };
@@ -213,6 +305,7 @@ export async function PATCH(
   const updateFields: {
     updatedAt: Date;
     transcript?: PersistedTranscriptItem[];
+    highlights?: PersistedHighlightItem[];
     speakerMappings?: Record<string, string>;
     status?: MeetingStatus;
   } = {
@@ -227,6 +320,18 @@ export async function PATCH(
       return NextResponse.json({ error: validated.error }, { status: 400 });
     }
     updateFields.transcript = validated.items;
+    hasMutatedField = true;
+  }
+
+  if (payload.highlights !== undefined) {
+    const validatedHighlights = sanitizeHighlightItems(payload.highlights);
+    if (!validatedHighlights.ok) {
+      return NextResponse.json(
+        { error: validatedHighlights.error },
+        { status: 400 }
+      );
+    }
+    updateFields.highlights = validatedHighlights.items;
     hasMutatedField = true;
   }
 
@@ -266,7 +371,10 @@ export async function PATCH(
 
   if (!hasMutatedField) {
     return NextResponse.json(
-      { error: "Provide transcript, speakerMappings, or status to update." },
+      {
+        error:
+          "Provide transcript, highlights, speakerMappings, or status to update.",
+      },
       { status: 400 }
     );
   }
@@ -277,7 +385,7 @@ export async function PATCH(
 
     const existing = await collection.findOne(
       { _id: objectId },
-      { projection: { ownerToken: 1 } }
+      { projection: { ownerToken: 1, transcript: 1, highlights: 1 } }
     );
 
     if (!existing) {
@@ -294,6 +402,22 @@ export async function PATCH(
             "You do not have permission to update this meeting from this browser.",
         },
         { status: 403 }
+      );
+    }
+
+    if (
+      updateFields.highlights !== undefined ||
+      updateFields.transcript !== undefined
+    ) {
+      const effectiveTranscript =
+        updateFields.transcript ??
+        (Array.isArray(existing.transcript) ? existing.transcript : []);
+      const effectiveHighlights =
+        updateFields.highlights ??
+        (Array.isArray(existing.highlights) ? existing.highlights : []);
+      updateFields.highlights = associateHighlightsWithTranscript(
+        effectiveHighlights,
+        effectiveTranscript
       );
     }
 
