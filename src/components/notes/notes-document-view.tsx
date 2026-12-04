@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Bookmark,
@@ -98,6 +98,87 @@ export function NotesDocumentView({
   >(null);
 
   const lineRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const didAutoScrollRef = useRef(false);
+
+  const jumpToTranscript = useCallback(
+    (targetRef: {
+      transcriptId?: string;
+      timestampMs?: number;
+      timestampSec: number;
+    }) => {
+      let resolvedId = targetRef.transcriptId;
+
+      if (
+        !resolvedId ||
+        !meeting.transcript.some((line) => line.id === resolvedId)
+      ) {
+        if (typeof targetRef.timestampMs === "number") {
+          const byMs =
+            meeting.transcript.find(
+              (line) => line.startMs === targetRef.timestampMs
+            ) ??
+            meeting.transcript.find(
+              (line) => line.timestampSec === targetRef.timestampSec
+            );
+          resolvedId = byMs?.id;
+        } else {
+          resolvedId = meeting.transcript.find(
+            (line) => line.timestampSec === targetRef.timestampSec
+          )?.id;
+        }
+      }
+
+      if (!resolvedId) return;
+      const targetId = resolvedId;
+
+      setTranscriptFilter("all");
+      setTranscriptQuery("");
+
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const target = lineRefs.current[targetId];
+          if (!target) return;
+          target.scrollIntoView({ behavior: "smooth", block: "center" });
+          setFocusedTranscriptId(targetId);
+          setTimeout(() => {
+            setFocusedTranscriptId((curr) =>
+              curr === targetId ? null : curr
+            );
+          }, 2800);
+        });
+      });
+    },
+    [meeting.transcript]
+  );
+
+  useEffect(() => {
+    if (didAutoScrollRef.current || meeting.transcript.length === 0) return;
+    if (typeof window === "undefined") return;
+
+    const params = new URLSearchParams(window.location.search);
+    const lineParam = params.get("line")?.trim() || undefined;
+    const rawT = params.get("t")?.trim();
+    const parsedMs = rawT ? Number(rawT) : NaN;
+
+    if (!lineParam && !Number.isFinite(parsedMs)) return;
+
+    didAutoScrollRef.current = true;
+    const timestampMs = Number.isFinite(parsedMs) ? parsedMs : undefined;
+    const timestampSec =
+      timestampMs !== undefined
+        ? Math.max(0, Math.floor(timestampMs / 1000))
+        : 0;
+
+    const timer = setTimeout(() => {
+      jumpToTranscript({
+        transcriptId: lineParam,
+        timestampMs,
+        timestampSec,
+      });
+    }, 120);
+
+    return () => clearTimeout(timer);
+  }, [jumpToTranscript, meeting.transcript.length]);
 
   async function handleRemoveHighlight(highlightId: string) {
     if (!onDeleteHighlight || deletingHighlightId === highlightId) return;
@@ -176,52 +257,6 @@ export function NotesDocumentView({
     transcriptFilter,
     transcriptQuery,
   ]);
-
-  const jumpToTranscript = (targetRef: {
-    transcriptId?: string;
-    timestampMs?: number;
-    timestampSec: number;
-  }) => {
-    let resolvedId = targetRef.transcriptId;
-
-    if (
-      !resolvedId ||
-      !meeting.transcript.some((line) => line.id === resolvedId)
-    ) {
-      if (typeof targetRef.timestampMs === "number") {
-        const byMs =
-          meeting.transcript.find(
-            (line) => line.startMs === targetRef.timestampMs
-          ) ??
-          meeting.transcript.find(
-            (line) => line.timestampSec === targetRef.timestampSec
-          );
-        resolvedId = byMs?.id;
-      } else {
-        resolvedId = meeting.transcript.find(
-          (line) => line.timestampSec === targetRef.timestampSec
-        )?.id;
-      }
-    }
-
-    if (!resolvedId) return;
-    const targetId = resolvedId;
-
-    setTranscriptFilter("all");
-    setTranscriptQuery("");
-
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        const target = lineRefs.current[targetId];
-        if (!target) return;
-        target.scrollIntoView({ behavior: "smooth", block: "center" });
-        setFocusedTranscriptId(targetId);
-        setTimeout(() => {
-          setFocusedTranscriptId((curr) => (curr === targetId ? null : curr));
-        }, 1400);
-      });
-    });
-  };
 
   const toggleActionCompleted = (id: string) => {
     if (readOnly) return;

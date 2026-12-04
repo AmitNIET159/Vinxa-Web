@@ -28,3 +28,27 @@ export function removeOwnerToken(meetingId: string): void {
     // Ignore storage access errors.
   }
 }
+
+export interface OwnedMeetingCredential {
+  id: string;
+  ownerToken: string;
+}
+
+export function getAllOwnedMeetingCredentials(): OwnedMeetingCredential[] {
+  if (typeof window === "undefined") return [];
+  const results: OwnedMeetingCredential[] = [];
+  try {
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (!key || !key.startsWith(OWNER_TOKEN_PREFIX)) continue;
+      const id = key.slice(OWNER_TOKEN_PREFIX.length).trim();
+      const ownerToken = window.localStorage.getItem(key)?.trim() ?? "";
+      if (id && ownerToken) {
+        results.push({ id, ownerToken });
+      }
+    }
+  } catch {
+    return [];
+  }
+  return results;
+}

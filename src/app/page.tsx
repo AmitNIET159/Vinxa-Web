@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ExternalLink, Radio } from "lucide-react";
 import { VinxaLogo } from "@/components/brand/vinxa-logo";
+import { AskMeetingsButton } from "@/components/dashboard/ask-meetings-dialog";
 import { StartRecordingButton } from "@/components/dashboard/consent-modal";
 import { MeetingsLedger } from "@/components/dashboard/meetings-ledger";
 
@@ -28,6 +29,7 @@ export default function DashboardPage() {
               <ExternalLink className="size-3.5 text-ink-muted" />
               <span>Shared View Demo</span>
             </Link>
+            <AskMeetingsButton />
             <StartRecordingButton />
           </div>
         </div>
