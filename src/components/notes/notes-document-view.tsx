@@ -25,9 +25,11 @@ import {
   formatSourceModeLabel,
 } from "@/lib/format";
 import {
+  DIARIZED_SPEAKER_LABELS,
   getSpeakerBadgeTone,
   OVERLAPPING_SPEECH_NOTICE,
   resolveSpeakerDisplayName,
+  SPEAKER_UNCERTAIN_DISPLAY,
   UNCERTAIN_SPEAKER_LABEL,
 } from "@/lib/speakers";
 import { cn } from "@/lib/utils";
@@ -45,6 +47,10 @@ interface NotesDocumentViewProps {
   onSaveSpeakerMappings?: (
     mappings: Record<string, string>
   ) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateTranscriptSpeaker?: (
+    lineId: string,
+    speaker: string
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export function NotesDocumentView({
@@ -53,6 +59,7 @@ export function NotesDocumentView({
   notesGeneration,
   onRetryFinalize,
   onSaveSpeakerMappings,
+  onUpdateTranscriptSpeaker,
 }: NotesDocumentViewProps) {
   const [completedOverrides, setCompletedOverrides] = useState<
     Record<string, boolean>
@@ -72,8 +79,23 @@ export function NotesDocumentView({
   const [focusedTranscriptId, setFocusedTranscriptId] = useState<string | null>(
     null
   );
+  const [updatingLineId, setUpdatingLineId] = useState<string | null>(null);
+  const [speakerEditError, setSpeakerEditError] = useState<string | null>(null);
 
   const lineRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  async function handleLineSpeakerChange(lineId: string, nextSpeaker: string) {
+    if (!onUpdateTranscriptSpeaker || updatingLineId === lineId) return;
+    setUpdatingLineId(lineId);
+    setSpeakerEditError(null);
+    const result = await onUpdateTranscriptSpeaker(lineId, nextSpeaker);
+    setUpdatingLineId(null);
+    if (!result.ok) {
+      setSpeakerEditError(
+        result.error ?? "Unable to reassign transcript speaker."
+      );
+    }
+  }
 
   const speakerMappings =
     "speakerMappings" in meeting ? meeting.speakerMappings : undefined;
@@ -326,7 +348,6 @@ export function NotesDocumentView({
           {/* Editable Speaker Mapping (Owner persisted notes only) */}
           {!readOnly && onSaveSpeakerMappings && (
             <SpeakerMappingCard
-              transcript={meeting.transcript}
               speakerMappings={speakerMappings}
               onSaveSpeakerMappings={onSaveSpeakerMappings}
             />
@@ -573,6 +594,16 @@ export function NotesDocumentView({
             </CardHeader>
 
             <CardContent className="flex-1 space-y-3 overflow-y-auto p-5">
+              {speakerEditError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-ink/25 bg-ivory px-3 py-2 text-xs font-medium text-ink"
+                >
+                  <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-ink" />
+                  <span>{speakerEditError}</span>
+                </div>
+              )}
+
               {meeting.transcript.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-border bg-ivory px-4 py-8 text-center text-xs text-ink-muted">
                   No transcript lines saved yet for this meeting.
@@ -640,13 +671,49 @@ export function NotesDocumentView({
                           )}
                         </div>
 
-                        <span className="font-mono text-[11px] text-ink-muted">
-                          {formatShortTimestamp(
-                            line.startMs !== undefined
-                              ? Math.floor(line.startMs / 1000)
-                              : line.timestampSec
+                        <div className="flex flex-wrap items-center gap-2">
+                          {!readOnly && onUpdateTranscriptSpeaker && (
+                            <select
+                              aria-label={`Assign speaker for transcript line ${line.id}`}
+                              value={
+                                DIARIZED_SPEAKER_LABELS.includes(
+                                  line.speaker as (typeof DIARIZED_SPEAKER_LABELS)[number]
+                                )
+                                  ? line.speaker
+                                  : UNCERTAIN_SPEAKER_LABEL
+                              }
+                              disabled={updatingLineId === line.id}
+                              onChange={(e) => {
+                                void handleLineSpeakerChange(
+                                  line.id,
+                                  e.target.value
+                                );
+                              }}
+                              className="h-7 rounded-lg border border-border bg-ivory px-2 text-[11px] font-medium text-ink focus:border-aqua focus:outline-none disabled:opacity-50"
+                            >
+                              {DIARIZED_SPEAKER_LABELS.map((label) => {
+                                const mapped =
+                                  speakerMappings?.[label]?.trim();
+                                return (
+                                  <option key={label} value={label}>
+                                    {mapped ? `${mapped} (${label})` : label}
+                                  </option>
+                                );
+                              })}
+                              <option value={UNCERTAIN_SPEAKER_LABEL}>
+                                {SPEAKER_UNCERTAIN_DISPLAY}
+                              </option>
+                            </select>
                           )}
-                        </span>
+
+                          <span className="font-mono text-[11px] text-ink-muted">
+                            {formatShortTimestamp(
+                              line.startMs !== undefined
+                                ? Math.floor(line.startMs / 1000)
+                                : line.timestampSec
+                            )}
+                          </span>
+                        </div>
                       </div>
 
                       <p className="mt-2 text-sm leading-relaxed text-ink">

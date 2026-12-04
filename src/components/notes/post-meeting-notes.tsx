@@ -51,6 +51,10 @@ interface PostMeetingNotesProps {
   onSaveSpeakerMappings?: (
     mappings: Record<string, string>
   ) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateTranscriptSpeaker?: (
+    lineId: string,
+    speaker: string
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 function extractShareTokenFromUrl(shareUrl: string): string | null {
@@ -138,6 +142,7 @@ export function PostMeetingNotes({
   onRetryFinalize,
   onShareStateChange,
   onSaveSpeakerMappings,
+  onUpdateTranscriptSpeaker,
 }: PostMeetingNotesProps) {
   const router = useRouter();
   const [shareOpen, setShareOpen] = useState(false);
@@ -499,6 +504,9 @@ export function PostMeetingNotes({
           notesGeneration={notesGeneration}
           onRetryFinalize={onRetryFinalize}
           onSaveSpeakerMappings={isPersisted ? onSaveSpeakerMappings : undefined}
+          onUpdateTranscriptSpeaker={
+            isPersisted ? onUpdateTranscriptSpeaker : undefined
+          }
         />
       </main>
 

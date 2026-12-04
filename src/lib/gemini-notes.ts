@@ -405,20 +405,32 @@ export async function generateMeetingNotesFromTranscript(
     "</untrusted_meeting_transcript>",
   ].join("\n");
 
-  try {
-    const response = await ai.models.generateContent({
-      model,
-      contents: prompt,
-      config: {
-        systemInstruction: SYSTEM_INSTRUCTION,
-        temperature: 0.2,
-        responseMimeType: "application/json",
-        responseSchema: NOTES_RESPONSE_SCHEMA,
-      },
-    });
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTION,
+          temperature: 0.2,
+          responseMimeType: "application/json",
+          responseSchema: NOTES_RESPONSE_SCHEMA,
+        },
+      });
 
-    return parseAndValidateGeminiPayload(response.text ?? "", transcriptById);
-  } catch (error) {
-    throw mapProviderError(error);
+      return parseAndValidateGeminiPayload(response.text ?? "", transcriptById);
+    } catch (error) {
+      lastError = error;
+      const isTransient =
+        error instanceof ApiError &&
+        (error.status === 500 || error.status === 502 || error.status === 503);
+      if (!isTransient || attempt === 2) {
+        throw mapProviderError(error);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    }
   }
+
+  throw mapProviderError(lastError);
 }

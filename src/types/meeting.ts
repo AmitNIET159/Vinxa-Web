@@ -15,6 +15,7 @@ export interface PersistedTranscriptItem {
   id: string;
   speaker: string;
   speakerUncertain?: boolean;
+  speakerConfidence?: number;
   text: string;
   startMs: number;
   endMs: number;
@@ -25,6 +26,7 @@ export interface TranscriptLine {
   speaker: string;
   speakerName?: string;
   speakerUncertain?: boolean;
+  speakerConfidence?: number;
   text: string;
   timestampSec: number;
   startMs?: number;

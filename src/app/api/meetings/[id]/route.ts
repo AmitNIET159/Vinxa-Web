@@ -45,6 +45,7 @@ function sanitizeTranscriptItems(
       id?: unknown;
       speaker?: unknown;
       speakerUncertain?: unknown;
+      speakerConfidence?: unknown;
       text?: unknown;
       startMs?: unknown;
       endMs?: unknown;
@@ -98,11 +99,21 @@ function sanitizeTranscriptItems(
 
     const safeStart = Math.round(startMs);
     const safeEnd = Math.max(safeStart, Math.round(endMs));
+    const safeConfidence =
+      typeof entry.speakerConfidence === "number" &&
+      Number.isFinite(entry.speakerConfidence) &&
+      entry.speakerConfidence >= 0 &&
+      entry.speakerConfidence <= 1
+        ? Number(entry.speakerConfidence.toFixed(4))
+        : undefined;
 
     sanitized.push({
       id,
       speaker,
       ...(entry.speakerUncertain === true ? { speakerUncertain: true } : {}),
+      ...(safeConfidence !== undefined
+        ? { speakerConfidence: safeConfidence }
+        : {}),
       text,
       startMs: safeStart,
       endMs: safeEnd,

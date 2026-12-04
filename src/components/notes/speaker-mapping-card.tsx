@@ -11,10 +11,8 @@ import {
   MAX_SPEAKER_NAME_LENGTH,
 } from "@/lib/speakers";
 import { cn } from "@/lib/utils";
-import type { TranscriptLine } from "@/types/meeting";
 
 interface SpeakerMappingCardProps {
-  transcript: TranscriptLine[];
   speakerMappings?: Record<string, string>;
   onSaveSpeakerMappings: (
     mappings: Record<string, string>
@@ -22,11 +20,10 @@ interface SpeakerMappingCardProps {
 }
 
 export function SpeakerMappingCard({
-  transcript,
   speakerMappings,
   onSaveSpeakerMappings,
 }: SpeakerMappingCardProps) {
-  const speakerKeys = collectMappableSpeakers(transcript, speakerMappings);
+  const speakerKeys = collectMappableSpeakers();
 
   const [draftOverrides, setDraftOverrides] = useState<Record<string, string>>(
     {}
@@ -83,8 +80,9 @@ export function SpeakerMappingCard({
           </span>
         </div>
         <p className="text-xs leading-relaxed text-ink-muted">
-          Assign optional display names to detected voices. Blank fields keep
-          the default Speaker A–D labels.
+          Assign optional display names manually (names cannot be read
+          automatically from Google Meet). Blank fields keep the default
+          Speaker A–D labels.
         </p>
       </CardHeader>
 

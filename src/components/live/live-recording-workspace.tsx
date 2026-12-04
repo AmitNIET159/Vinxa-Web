@@ -24,11 +24,14 @@ import {
   Square,
   WifiOff,
 } from "lucide-react";
+import { AudioHealthDiagnostics } from "@/components/live/audio-health-diagnostics";
 import { AudioWaveform } from "@/components/live/audio-waveform";
+import { DevSttComparisonPanel } from "@/components/live/dev-stt-comparison-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useAudioCapture } from "@/hooks/use-audio-capture";
+import { useGnaniComparison } from "@/hooks/use-gnani-comparison";
 import {
   useLiveTranscription,
   type TranscriptionConnectionState,
@@ -127,6 +130,8 @@ export function LiveRecordingWorkspace({
     elapsedSec,
     isMicMuted,
     analyser,
+    micAnalyser,
+    tabAnalyser,
     audioContext,
     audioSourceNode,
     mimeType,
@@ -142,11 +147,22 @@ export function LiveRecordingWorkspace({
       id: item.id,
       speaker: item.speaker || UNCERTAIN_SPEAKER_LABEL,
       ...(item.speakerUncertain ? { speakerUncertain: true } : {}),
+      ...(typeof item.speakerConfidence === "number"
+        ? { speakerConfidence: item.speakerConfidence }
+        : {}),
       text: item.text,
       startMs: item.startMs ?? item.timestampSec * 1000,
       endMs: item.endMs ?? item.timestampSec * 1000,
     }));
   }, [isPersisted, meeting.transcript]);
+
+  const isDevComparisonEnabled =
+    process.env.NODE_ENV === "development" && isPersisted;
+
+  const gnaniComparison = useGnaniComparison({
+    enabled: isDevComparisonEnabled,
+    captureStatus,
+  });
 
   const {
     connectionState,
@@ -156,6 +172,8 @@ export function LiveRecordingWorkspace({
     partialSpeaker,
     partialStartMs,
     finalTurns,
+    connectLatencyMs: assemblyConnectLatencyMs,
+    lastTurnLatencyMs: assemblyLastLatencyMs,
     reconnect: reconnectTranscription,
     finalizeTranscription,
   } = useLiveTranscription({
@@ -164,6 +182,9 @@ export function LiveRecordingWorkspace({
     audioContext,
     audioSourceNode,
     initialTranscript: initialPersistedTranscript,
+    onPcmChunk: isDevComparisonEnabled
+      ? gnaniComparison.pushPcmChunk
+      : undefined,
   });
 
   const isRecording = captureStatus === "recording";
@@ -350,6 +371,9 @@ export function LiveRecordingWorkspace({
       id: item.id,
       speaker: item.speaker,
       ...(item.speakerUncertain ? { speakerUncertain: true } : {}),
+      ...(typeof item.speakerConfidence === "number"
+        ? { speakerConfidence: item.speakerConfidence }
+        : {}),
       text: item.text,
       startMs: item.startMs,
       endMs: item.endMs,
@@ -411,6 +435,7 @@ export function LiveRecordingWorkspace({
       saved = await saveTranscript(finalTranscript);
     } finally {
       // Step (e): Always stop MediaRecorder, all media tracks, and close AudioContext.
+      gnaniComparison.stopSession();
       await stopCapture();
     }
 
@@ -1093,8 +1118,16 @@ export function LiveRecordingWorkspace({
           </Card>
         </section>
 
-        {/* Right Column (~35%): Bookmarked Highlights + Signals */}
+        {/* Right Column (~35%): Audio Health + Bookmarked Highlights + Signals */}
         <aside className="flex flex-col gap-5 lg:col-span-4">
+          <AudioHealthDiagnostics
+            sourceMode={activeSourceMode}
+            isRecording={isRecording}
+            isMicMuted={isMicMuted}
+            micAnalyser={micAnalyser}
+            tabAnalyser={tabAnalyser}
+          />
+
           <Card className="rounded-[16px] border border-border bg-white py-0 shadow-[0_1px_3px_rgba(16,42,44,0.05)]">
             <CardHeader className="flex flex-row items-center justify-between border-b border-border px-5 py-4">
               <div className="flex items-center gap-2">
@@ -1215,6 +1248,24 @@ export function LiveRecordingWorkspace({
           </Card>
         </aside>
       </main>
+
+      {isDevComparisonEnabled && (
+        <DevSttComparisonPanel
+          assemblyStatus={connectionState}
+          assemblyError={transcriptionError}
+          assemblyConnectLatencyMs={assemblyConnectLatencyMs}
+          assemblyLastLatencyMs={assemblyLastLatencyMs}
+          assemblyTurns={finalTurns}
+          assemblyPartialText={partialText}
+          gnaniStatus={gnaniComparison.status}
+          gnaniError={gnaniComparison.error}
+          gnaniConnectLatencyMs={gnaniComparison.connectLatencyMs}
+          gnaniLastLatencyMs={gnaniComparison.lastLatencyMs}
+          gnaniLanguage={gnaniComparison.detectedLanguage}
+          gnaniSegments={gnaniComparison.finalSegments}
+          gnaniPartialText={gnaniComparison.partialText}
+        />
+      )}
     </div>
   );
 }

@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { detailToViewModel } from "@/lib/meeting-view-model";
 import { getOwnerToken } from "@/lib/owner-tokens";
+import { UNCERTAIN_SPEAKER_LABEL } from "@/lib/speakers";
 import type { MeetingDetailDTO, MockMeeting } from "@/types/meeting";
 
 interface PersistedMeetingLoaderProps {
@@ -281,6 +282,99 @@ export function PersistedMeetingLoader({
     [meetingId]
   );
 
+  const handleUpdateTranscriptSpeaker = useCallback(
+    async (
+      lineId: string,
+      nextSpeaker: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (state.kind !== "ready") {
+        return { ok: false, error: "Meeting is not loaded yet." };
+      }
+
+      const ownerToken = getOwnerToken(meetingId)?.trim() ?? "";
+      if (!ownerToken) {
+        return {
+          ok: false,
+          error:
+            "You can only reassign speaker labels from the browser that created this meeting.",
+        };
+      }
+
+      const normalizedNextSpeaker = nextSpeaker.trim();
+      const updatedTranscript = state.meeting.transcript.map((item) => {
+        const isTarget = item.id === lineId;
+        const speaker = isTarget
+          ? normalizedNextSpeaker
+          : item.speaker || UNCERTAIN_SPEAKER_LABEL;
+        const keepUncertain = isTarget
+          ? normalizedNextSpeaker === UNCERTAIN_SPEAKER_LABEL
+          : Boolean(item.speakerUncertain);
+
+        return {
+          id: item.id,
+          speaker,
+          ...(keepUncertain ? { speakerUncertain: true } : {}),
+          ...(typeof item.speakerConfidence === "number"
+            ? { speakerConfidence: item.speakerConfidence }
+            : {}),
+          text: item.text,
+          startMs: item.startMs ?? item.timestampSec * 1000,
+          endMs: item.endMs ?? item.timestampSec * 1000,
+        };
+      });
+
+      try {
+        const patchRes = await fetch(`/api/meetings/${meetingId}`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            ownerToken,
+            transcript: updatedTranscript,
+          }),
+        });
+
+        const patchData = (await patchRes.json().catch(() => ({}))) as {
+          meeting?: MeetingDetailDTO;
+          error?: string;
+        };
+
+        if (!isMountedRef.current) {
+          return { ok: true };
+        }
+
+        if (patchRes.status === 403) {
+          return {
+            ok: false,
+            error:
+              "You can only reassign speaker labels from the browser that created this meeting.",
+          };
+        }
+
+        if (!patchRes.ok || !patchData.meeting) {
+          return {
+            ok: false,
+            error: patchData.error ?? "Unable to update transcript speaker.",
+          };
+        }
+
+        setState({
+          kind: "ready",
+          meeting: detailToViewModel(patchData.meeting),
+        });
+
+        return { ok: true };
+      } catch {
+        return {
+          ok: false,
+          error: "Network error while updating speaker label.",
+        };
+      }
+    },
+    [meetingId, state]
+  );
+
   if (state.kind === "loading") {
     return (
       <div className="min-h-screen bg-ivory" aria-busy="true">
@@ -352,6 +446,7 @@ export function PersistedMeetingLoader({
       onRetryFinalize={() => void finalizeNotes()}
       onShareStateChange={handleShareStateChange}
       onSaveSpeakerMappings={handleSaveSpeakerMappings}
+      onUpdateTranscriptSpeaker={handleUpdateTranscriptSpeaker}
     />
   );
 }

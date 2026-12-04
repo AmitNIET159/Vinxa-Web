@@ -36,6 +36,7 @@ interface UseLiveTranscriptionOptions {
   audioContext: AudioContext | null;
   audioSourceNode: AudioNode | null;
   initialTranscript?: PersistedTranscriptItem[];
+  onPcmChunk?: (chunk: ArrayBuffer) => void;
 }
 
 interface UseLiveTranscriptionResult {
@@ -46,6 +47,8 @@ interface UseLiveTranscriptionResult {
   partialSpeaker: string | null;
   partialStartMs: number | null;
   finalTurns: PersistedTranscriptItem[];
+  connectLatencyMs: number | null;
+  lastTurnLatencyMs: number | null;
   reconnect: () => void;
   finalizeTranscription: () => Promise<PersistedTranscriptItem[]>;
 }
@@ -66,6 +69,7 @@ interface AssemblyAiMessage {
   turn_is_formatted?: boolean;
   transcript?: string;
   speaker_label?: string;
+  speaker_confidence?: number;
   words?: AssemblyAiWord[];
   error?: string;
 }
@@ -126,6 +130,7 @@ export function useLiveTranscription({
   audioContext,
   audioSourceNode,
   initialTranscript = [],
+  onPcmChunk,
 }: UseLiveTranscriptionOptions): UseLiveTranscriptionResult {
   const [connectionState, setConnectionState] =
     useState<TranscriptionConnectionState>("idle");
@@ -136,6 +141,10 @@ export function useLiveTranscription({
   const [partialStartMs, setPartialStartMs] = useState<number | null>(null);
   const [finalTurns, setFinalTurns] =
     useState<PersistedTranscriptItem[]>(initialTranscript);
+  const [connectLatencyMs, setConnectLatencyMs] = useState<number | null>(null);
+  const [lastTurnLatencyMs, setLastTurnLatencyMs] = useState<number | null>(
+    null
+  );
   const [connectGeneration, setConnectGeneration] = useState(0);
 
   const finalTurnsRef = useRef<PersistedTranscriptItem[]>(initialTranscript);
@@ -146,7 +155,14 @@ export function useLiveTranscription({
   const isFinalizingRef = useRef(false);
   const sessionSeqRef = useRef(0);
   const sessionStartTimeRef = useRef<number>(0);
+  const wsInitTimeRef = useRef<number>(0);
+  const firstAudioChunkAtRef = useRef<number | null>(null);
+  const onPcmChunkRef = useRef(onPcmChunk);
   const reconnectAttemptsRef = useRef(0);
+
+  useEffect(() => {
+    onPcmChunkRef.current = onPcmChunk;
+  }, [onPcmChunk]);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const noTranscriptTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
@@ -452,7 +468,9 @@ export function useLiveTranscription({
       wsRef.current = ws;
       sessionSeqRef.current += 1;
       const currentSessionSeq = sessionSeqRef.current;
+      wsInitTimeRef.current = Date.now();
       sessionStartTimeRef.current = Date.now();
+      firstAudioChunkAtRef.current = null;
 
       const scheduleNoTranscriptCheck = () => {
         if (noTranscriptTimerRef.current) {
@@ -490,10 +508,20 @@ export function useLiveTranscription({
               return;
             }
             if (event.data instanceof ArrayBuffer && event.data.byteLength > 0) {
+              if (firstAudioChunkAtRef.current === null) {
+                firstAudioChunkAtRef.current = Date.now();
+              }
               try {
                 ws.send(event.data);
               } catch {
                 // Handled by socket onerror/onclose.
+              }
+              if (onPcmChunkRef.current) {
+                try {
+                  onPcmChunkRef.current(event.data);
+                } catch {
+                  // Comparison tap failures must never affect AssemblyAI streaming.
+                }
               }
             }
           };
@@ -531,6 +559,7 @@ export function useLiveTranscription({
         if (msg.type === "Begin") {
           reconnectAttemptsRef.current = 0;
           setError(null);
+          setConnectLatencyMs(Math.max(0, Date.now() - wsInitTimeRef.current));
           setConnectionState("live");
           return;
         }
@@ -570,8 +599,18 @@ export function useLiveTranscription({
             return;
           }
 
-          const { speaker, speakerUncertain } =
-            resolveTurnSpeakerFromAssemblyAi(msg.speaker_label, msg.words);
+          const { speaker, speakerUncertain, speakerConfidence } =
+            resolveTurnSpeakerFromAssemblyAi(
+              msg.speaker_label,
+              msg.words,
+              msg.speaker_confidence
+            );
+
+          if (firstAudioChunkAtRef.current !== null) {
+            setLastTurnLatencyMs(
+              Math.max(0, Date.now() - (firstAudioChunkAtRef.current + endMs))
+            );
+          }
 
           const turnKey =
             typeof msg.turn_order === "number"
@@ -582,6 +621,7 @@ export function useLiveTranscription({
             id: turnKey,
             speaker,
             ...(speakerUncertain ? { speakerUncertain: true } : {}),
+            ...(speakerConfidence !== undefined ? { speakerConfidence } : {}),
             text: rawTranscript,
             startMs,
             endMs,
@@ -706,6 +746,8 @@ export function useLiveTranscription({
     partialSpeaker,
     partialStartMs,
     finalTurns,
+    connectLatencyMs,
+    lastTurnLatencyMs,
     reconnect,
     finalizeTranscription,
   };

@@ -1,6 +1,8 @@
 import { formatMeetingDate } from "@/lib/format";
 import {
+  applySpeakerMappingsToText,
   DIARIZED_SPEAKER_LABELS,
+  resolveSpeakerDisplayName,
   sanitizeSpeakerMappings,
   UNCERTAIN_SPEAKER_LABEL,
 } from "@/lib/speakers";
@@ -89,7 +91,7 @@ export function mapPersistedSections(
       );
       return {
         id: decision.id,
-        text: decision.text,
+        text: applySpeakerMappingsToText(decision.text, speakerMappings),
         timestampSec: Math.floor(decision.timestampMs / 1000),
         timestampMs: decision.timestampMs,
         transcriptId: matched?.id,
@@ -100,10 +102,14 @@ export function mapPersistedSections(
         transcript,
         item.timestampMs
       );
+      const displayOwner = applySpeakerMappingsToText(
+        resolveSpeakerDisplayName(item.owner, speakerMappings),
+        speakerMappings
+      );
       return {
         id: item.id,
         task: item.task,
-        owner: item.owner,
+        owner: displayOwner,
         completed: item.completed,
         timestampSec: Math.floor(item.timestampMs / 1000),
         timestampMs: item.timestampMs,
@@ -120,6 +126,9 @@ export function mapPersistedSections(
         speaker,
         ...(mappedName ? { speakerName: mappedName } : {}),
         ...(speakerUncertain ? { speakerUncertain: true } : {}),
+        ...(typeof item.speakerConfidence === "number"
+          ? { speakerConfidence: item.speakerConfidence }
+          : {}),
         text: item.text,
         timestampSec: Math.floor(item.startMs / 1000),
         startMs: item.startMs,

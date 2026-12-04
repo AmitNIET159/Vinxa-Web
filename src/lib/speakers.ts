@@ -8,8 +8,10 @@ export const DIARIZED_SPEAKER_LABELS = [
 export type DiarizedSpeakerLabel = (typeof DIARIZED_SPEAKER_LABELS)[number];
 
 export const UNCERTAIN_SPEAKER_LABEL = "UNKNOWN";
+export const SPEAKER_UNCERTAIN_DISPLAY = "Speaker uncertain";
 export const OVERLAPPING_SPEECH_NOTICE =
   "Overlapping speech — speaker uncertain";
+export const MIN_SPEAKER_CONFIDENCE = 0.55;
 export const MAX_SPEAKER_NAME_LENGTH = 60;
 
 interface AssemblyAiWordSpeakerLike {
@@ -42,15 +44,30 @@ export function normalizeDiarizedSpeakerLabel(
 }
 
 /**
- * Resolves the finalized Turn speaker label and marks UNKNOWN or mixed-word turns as uncertain.
+ * Resolves the finalized Turn speaker label and marks PENDING, UNKNOWN, low-confidence,
+ * or mixed-word turns as uncertain rather than silently defaulting to Speaker A.
  */
 export function resolveTurnSpeakerFromAssemblyAi(
   speakerLabel?: string | null,
-  words?: AssemblyAiWordSpeakerLike[]
+  words?: AssemblyAiWordSpeakerLike[],
+  speakerConfidence?: number | null
 ): {
   speaker: DiarizedSpeakerLabel | typeof UNCERTAIN_SPEAKER_LABEL;
   speakerUncertain: boolean;
+  speakerConfidence?: number;
 } {
+  const normalizedConfidence =
+    typeof speakerConfidence === "number" &&
+    Number.isFinite(speakerConfidence) &&
+    speakerConfidence >= 0 &&
+    speakerConfidence <= 1
+      ? Number(speakerConfidence.toFixed(4))
+      : undefined;
+
+  const isLowConfidence =
+    normalizedConfidence !== undefined &&
+    normalizedConfidence < MIN_SPEAKER_CONFIDENCE;
+
   const primary = normalizeDiarizedSpeakerLabel(speakerLabel);
 
   const distinctWordSpeakers = new Set<DiarizedSpeakerLabel>();
@@ -71,16 +88,22 @@ export function resolveTurnSpeakerFromAssemblyAi(
 
   const hasOverlappingWordSpeakers = distinctWordSpeakers.size > 1;
 
-  if (primary === UNCERTAIN_SPEAKER_LABEL) {
+  if (primary === UNCERTAIN_SPEAKER_LABEL || isLowConfidence) {
     return {
       speaker: UNCERTAIN_SPEAKER_LABEL,
       speakerUncertain: true,
+      ...(normalizedConfidence !== undefined
+        ? { speakerConfidence: normalizedConfidence }
+        : {}),
     };
   }
 
   return {
     speaker: primary,
     speakerUncertain: hasOverlappingWordSpeakers || hasUnknownWord,
+    ...(normalizedConfidence !== undefined
+      ? { speakerConfidence: normalizedConfidence }
+      : {}),
   };
 }
 
@@ -121,7 +144,7 @@ export function resolveSpeakerDisplayName(
   }
 
   if (speaker === UNCERTAIN_SPEAKER_LABEL) {
-    return "Unknown speaker";
+    return SPEAKER_UNCERTAIN_DISPLAY;
   }
 
   if (fallbackDisplayName?.trim()) {
@@ -131,27 +154,30 @@ export function resolveSpeakerDisplayName(
   return speaker;
 }
 
-export function collectMappableSpeakers(
-  transcript: Array<{ speaker: string }>,
-  existingMappings?: Record<string, string>
-): DiarizedSpeakerLabel[] {
-  const detected = new Set<DiarizedSpeakerLabel>(["Speaker A", "Speaker B"]);
-
-  for (const line of transcript) {
-    if (isValidDiarizedSpeakerLabel(line.speaker)) {
-      detected.add(line.speaker);
-    }
+/**
+ * Replaces generic Speaker A-D labels mentioned inside decisions or owner strings
+ * with user-entered display names when mapped.
+ */
+export function applySpeakerMappingsToText(
+  text: string,
+  speakerMappings?: Record<string, string>
+): string {
+  if (!text || !speakerMappings) return text;
+  let updated = text;
+  for (const label of DIARIZED_SPEAKER_LABELS) {
+    const mapped = speakerMappings[label]?.trim();
+    if (!mapped) continue;
+    const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    updated = updated.replace(
+      new RegExp(`\\b${escapedLabel}\\b`, "gi"),
+      mapped
+    );
   }
+  return updated;
+}
 
-  if (existingMappings) {
-    for (const key of Object.keys(existingMappings)) {
-      if (isValidDiarizedSpeakerLabel(key) && existingMappings[key]?.trim()) {
-        detected.add(key);
-      }
-    }
-  }
-
-  return DIARIZED_SPEAKER_LABELS.filter((label) => detected.has(label));
+export function collectMappableSpeakers(): DiarizedSpeakerLabel[] {
+  return [...DIARIZED_SPEAKER_LABELS];
 }
 
 export interface SpeakerBadgeTone {
