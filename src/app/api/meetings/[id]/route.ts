@@ -6,6 +6,9 @@ import {
   getMeetingsCollection,
   MongoNotConfiguredError,
 } from "@/lib/mongodb";
+import type { MeetingStatus, PersistedTranscriptItem } from "@/types/meeting";
+
+const VALID_STATUSES: MeetingStatus[] = ["recording", "processing", "completed"];
 
 function tokensMatch(expected: string, provided: string): boolean {
   const expectedBuf = Buffer.from(expected, "utf8");
@@ -14,6 +17,100 @@ function tokensMatch(expected: string, provided: string): boolean {
     return false;
   }
   return timingSafeEqual(expectedBuf, providedBuf);
+}
+
+function sanitizeTranscriptItems(
+  rawTranscript: unknown
+): { ok: true; items: PersistedTranscriptItem[] } | { ok: false; error: string } {
+  if (!Array.isArray(rawTranscript)) {
+    return { ok: false, error: "transcript must be an array." };
+  }
+
+  if (rawTranscript.length > 5000) {
+    return {
+      ok: false,
+      error: "transcript exceeds maximum allowed length (5000 entries).",
+    };
+  }
+
+  const sanitized: PersistedTranscriptItem[] = [];
+
+  for (let index = 0; index < rawTranscript.length; index++) {
+    const raw = rawTranscript[index];
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return {
+        ok: false,
+        error: `transcript[${index}] must be an object.`,
+      };
+    }
+
+    const entry = raw as {
+      id?: unknown;
+      speaker?: unknown;
+      text?: unknown;
+      startMs?: unknown;
+      endMs?: unknown;
+    };
+
+    const id = typeof entry.id === "string" ? entry.id.trim() : "";
+    const speaker =
+      typeof entry.speaker === "string" ? entry.speaker.trim() : "";
+    const text = typeof entry.text === "string" ? entry.text.trim() : "";
+    const startMs = entry.startMs;
+    const endMs = entry.endMs;
+
+    if (!id || id.length > 100) {
+      return {
+        ok: false,
+        error: `transcript[${index}].id must be a non-empty string (<= 100 chars).`,
+      };
+    }
+    if (!speaker || speaker.length > 40) {
+      return {
+        ok: false,
+        error: `transcript[${index}].speaker must be a non-empty string (<= 40 chars).`,
+      };
+    }
+    if (!text || text.length > 4000) {
+      return {
+        ok: false,
+        error: `transcript[${index}].text must be a non-empty string (<= 4000 chars).`,
+      };
+    }
+    if (
+      typeof startMs !== "number" ||
+      !Number.isFinite(startMs) ||
+      startMs < 0
+    ) {
+      return {
+        ok: false,
+        error: `transcript[${index}].startMs must be a non-negative finite number.`,
+      };
+    }
+    if (
+      typeof endMs !== "number" ||
+      !Number.isFinite(endMs) ||
+      endMs < startMs
+    ) {
+      return {
+        ok: false,
+        error: `transcript[${index}].endMs must be a finite number >= startMs.`,
+      };
+    }
+
+    const safeStart = Math.round(startMs);
+    const safeEnd = Math.max(safeStart, Math.round(endMs));
+
+    sanitized.push({
+      id,
+      speaker,
+      text,
+      startMs: safeStart,
+      endMs: safeEnd,
+    });
+  }
+
+  return { ok: true, items: sanitized };
 }
 
 export async function GET(
@@ -54,6 +151,150 @@ export async function GET(
     console.error(`GET /api/meetings/${id} failed:`, error);
     return NextResponse.json(
       { error: "Failed to load meeting from MongoDB." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(
+  request: NextRequest,
+  ctx: RouteContext<"/api/meetings/[id]">
+) {
+  const { id } = await ctx.params;
+
+  if (!ObjectId.isValid(id)) {
+    return NextResponse.json({ error: "Invalid meeting ID." }, { status: 400 });
+  }
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json(
+      { error: "Invalid JSON request body." },
+      { status: 400 }
+    );
+  }
+
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json(
+      { error: "Request body must be a JSON object." },
+      { status: 400 }
+    );
+  }
+
+  const payload = body as {
+    ownerToken?: unknown;
+    transcript?: unknown;
+    status?: unknown;
+  };
+
+  const ownerToken =
+    typeof payload.ownerToken === "string" ? payload.ownerToken.trim() : "";
+
+  if (!ownerToken) {
+    return NextResponse.json(
+      { error: "ownerToken is required in the request body." },
+      { status: 400 }
+    );
+  }
+
+  const updateFields: {
+    updatedAt: Date;
+    transcript?: PersistedTranscriptItem[];
+    status?: MeetingStatus;
+  } = {
+    updatedAt: new Date(),
+  };
+
+  let hasMutatedField = false;
+
+  if (payload.transcript !== undefined) {
+    const validated = sanitizeTranscriptItems(payload.transcript);
+    if (!validated.ok) {
+      return NextResponse.json({ error: validated.error }, { status: 400 });
+    }
+    updateFields.transcript = validated.items;
+    hasMutatedField = true;
+  }
+
+  if (payload.status !== undefined) {
+    if (
+      typeof payload.status !== "string" ||
+      !VALID_STATUSES.includes(payload.status as MeetingStatus)
+    ) {
+      return NextResponse.json(
+        { error: "status must be 'recording', 'processing', or 'completed'." },
+        { status: 400 }
+      );
+    }
+    updateFields.status = payload.status as MeetingStatus;
+    hasMutatedField = true;
+  }
+
+  if (!hasMutatedField) {
+    return NextResponse.json(
+      { error: "Provide transcript or status to update." },
+      { status: 400 }
+    );
+  }
+
+  try {
+    const collection = await getMeetingsCollection();
+    const objectId = new ObjectId(id);
+
+    const existing = await collection.findOne(
+      { _id: objectId },
+      { projection: { ownerToken: 1 } }
+    );
+
+    if (!existing) {
+      return NextResponse.json(
+        { error: "Meeting not found." },
+        { status: 404 }
+      );
+    }
+
+    if (!existing.ownerToken || !tokensMatch(existing.ownerToken, ownerToken)) {
+      return NextResponse.json(
+        {
+          error:
+            "You do not have permission to update this meeting from this browser.",
+        },
+        { status: 403 }
+      );
+    }
+
+    const updated = await collection.findOneAndUpdate(
+      { _id: objectId, ownerToken: existing.ownerToken },
+      { $set: updateFields },
+      {
+        returnDocument: "after",
+        projection: { ownerToken: 0 },
+      }
+    );
+
+    if (!updated) {
+      return NextResponse.json(
+        { error: "Meeting not found." },
+        { status: 404 }
+      );
+    }
+
+    return NextResponse.json({
+      meeting: toMeetingDetailDTO(updated),
+    });
+  } catch (error) {
+    if (error instanceof MongoNotConfiguredError) {
+      return NextResponse.json(
+        { error: error.message, code: "MONGODB_URI_MISSING" },
+        { status: 503 }
+      );
+    }
+
+    console.error(`PATCH /api/meetings/${id} failed:`, error);
+    return NextResponse.json(
+      { error: "Failed to save transcript to MongoDB." },
       { status: 500 }
     );
   }

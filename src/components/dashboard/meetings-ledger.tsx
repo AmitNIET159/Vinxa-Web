@@ -402,12 +402,16 @@ export function MeetingsLedger() {
                           "rounded-full border px-2 py-0.5 text-[11px] font-semibold text-ink",
                           meeting.status === "recording"
                             ? "border-aqua/45 bg-aqua/15"
-                            : "border-ink/15 bg-lime"
+                            : meeting.status === "processing"
+                              ? "border-border bg-ivory"
+                              : "border-ink/15 bg-lime"
                         )}
                       >
                         {meeting.status === "recording"
                           ? "Recording"
-                          : "Completed"}
+                          : meeting.status === "processing"
+                            ? "Transcript Saved"
+                            : "Completed"}
                       </Badge>
                     </div>
 

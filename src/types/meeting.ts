@@ -1,6 +1,6 @@
 export type AudioSourceMode = "tab_and_mic" | "mic_only";
 
-export type MeetingStatus = "recording" | "completed";
+export type MeetingStatus = "recording" | "processing" | "completed";
 
 export type SignalKind = "decision" | "action_item" | "question";
 
@@ -11,12 +11,22 @@ export interface MeetingHighlight {
   text: string;
 }
 
+export interface PersistedTranscriptItem {
+  id: string;
+  speaker: string;
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
 export interface TranscriptLine {
   id: string;
   speaker: "Speaker 1" | "Speaker 2";
   speakerName?: string;
   text: string;
   timestampSec: number;
+  startMs?: number;
+  endMs?: number;
   isHighlighted?: boolean;
   signal?: {
     type: SignalKind;
@@ -94,7 +104,7 @@ export interface MeetingDetailDTO {
   consentConfirmedAt: string;
   createdAt: string;
   updatedAt: string;
-  transcript: TranscriptLine[];
+  transcript: PersistedTranscriptItem[];
   summary: string | null;
   decisions: MeetingDecision[];
   actionItems: MeetingActionItem[];

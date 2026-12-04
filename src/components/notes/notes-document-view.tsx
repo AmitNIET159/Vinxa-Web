@@ -168,8 +168,10 @@ export function NotesDocumentView({
                 </p>
               ) : (
                 <div className="rounded-xl border border-dashed border-border bg-ivory px-4 py-4 text-sm text-ink-muted">
-                  No summary generated yet. Recording, live transcription, and
-                  AI summary generation will be connected in later milestones.
+                  {meeting.status === "processing" ||
+                  meeting.transcript.length > 0
+                    ? "Transcript saved. Generating meeting notes is the next step."
+                    : "No transcript or summary recorded yet. Open Live View to capture audio and transcribe."}
                 </div>
               )}
 
@@ -478,7 +480,11 @@ export function NotesDocumentView({
                         </div>
 
                         <span className="font-mono text-[11px] text-ink-muted">
-                          {formatShortTimestamp(line.timestampSec)}
+                          {formatShortTimestamp(
+                            line.startMs !== undefined
+                              ? Math.floor(line.startMs / 1000)
+                              : line.timestampSec
+                          )}
                         </span>
                       </div>
 

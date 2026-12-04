@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowDown,
   ArrowLeft,
@@ -21,12 +22,17 @@ import {
   RotateCcw,
   ShieldCheck,
   Square,
+  WifiOff,
 } from "lucide-react";
 import { AudioWaveform } from "@/components/live/audio-waveform";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useAudioCapture } from "@/hooks/use-audio-capture";
+import {
+  useLiveTranscription,
+  type TranscriptionConnectionState,
+} from "@/hooks/use-live-transcription";
 import {
   formatDurationClock,
   formatShortTimestamp,
@@ -36,11 +42,13 @@ import {
   MOCK_INTERIM_SNIPPETS,
   MOCK_TRANSCRIPT_SCRIPT,
 } from "@/lib/mock-transcript";
+import { getOwnerToken } from "@/lib/owner-tokens";
 import { cn } from "@/lib/utils";
 import type {
   AudioSourceMode,
   MeetingHighlight,
   MockMeeting,
+  PersistedTranscriptItem,
   SignalKind,
 } from "@/types/meeting";
 
@@ -58,6 +66,7 @@ interface TimelineEntry {
 
 interface LiveRecordingWorkspaceProps {
   meeting: MockMeeting;
+  isPersisted?: boolean;
 }
 
 const SIGNAL_STYLES: Record<
@@ -81,8 +90,17 @@ const SIGNAL_STYLES: Record<
   },
 };
 
+const CONNECTION_LABELS: Record<TranscriptionConnectionState, string> = {
+  idle: "Ready",
+  connecting: "Connecting",
+  live: "Live transcription",
+  reconnecting: "Reconnecting",
+  error: "Error",
+};
+
 export function LiveRecordingWorkspace({
   meeting,
+  isPersisted = false,
 }: LiveRecordingWorkspaceProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -102,6 +120,8 @@ export function LiveRecordingWorkspace({
     elapsedSec,
     isMicMuted,
     analyser,
+    audioContext,
+    audioSourceNode,
     mimeType,
     startCapture,
     stopCapture,
@@ -109,18 +129,52 @@ export function LiveRecordingWorkspace({
     clearError,
   } = useAudioCapture({ sourceMode: activeSourceMode });
 
+  const initialPersistedTranscript: PersistedTranscriptItem[] = useMemo(() => {
+    if (!isPersisted) return [];
+    return meeting.transcript.map((item) => ({
+      id: item.id,
+      speaker: item.speaker || "Speaker 1",
+      text: item.text,
+      startMs: item.startMs ?? item.timestampSec * 1000,
+      endMs: item.endMs ?? item.timestampSec * 1000,
+    }));
+  }, [isPersisted, meeting.transcript]);
+
+  const {
+    connectionState,
+    error: transcriptionError,
+    noTranscriptWarning,
+    partialText,
+    partialStartMs,
+    finalTurns,
+    reconnect: reconnectTranscription,
+    finalizeTranscription,
+  } = useLiveTranscription({
+    enabled: isPersisted,
+    captureStatus,
+    audioContext,
+    audioSourceNode,
+    initialTranscript: initialPersistedTranscript,
+  });
+
   const isRecording = captureStatus === "recording";
   const isRequesting = captureStatus === "requesting";
 
-  const [entries, setEntries] = useState<TimelineEntry[]>(() =>
-    MOCK_TRANSCRIPT_SCRIPT.slice(0, 2).map((line, index) => ({
-      id: `${line.id}-init`,
-      speaker: line.speaker,
-      text: line.text,
-      timestampSec: index === 0 ? 2 : 6,
-      isHighlighted: false,
-      signal: line.signal,
-    }))
+  // Mock transcript state is used ONLY for static demo/dev-fallback views.
+  const [mockEntries, setMockEntries] = useState<TimelineEntry[]>(() =>
+    isPersisted
+      ? []
+      : MOCK_TRANSCRIPT_SCRIPT.slice(0, 2).map((line, index) => ({
+          id: `${line.id}-init`,
+          speaker: line.speaker,
+          text: line.text,
+          timestampSec: index === 0 ? 2 : 6,
+          isHighlighted: false,
+          signal: line.signal,
+        }))
+  );
+  const [highlightedIds, setHighlightedIds] = useState<Record<string, boolean>>(
+    {}
   );
   const [highlights, setHighlights] = useState<MeetingHighlight[]>([]);
   const [interimIndex, setInterimIndex] = useState(0);
@@ -128,6 +182,10 @@ export function LiveRecordingWorkspace({
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [pulseLineId, setPulseLineId] = useState<string | null>(null);
   const [isEnding, setIsEnding] = useState(false);
+  const [persistError, setPersistError] = useState<string | null>(null);
+  const pendingTurnsForRetryRef = useRef<PersistedTranscriptItem[] | null>(
+    null
+  );
 
   const scriptCursorRef = useRef(2);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -153,19 +211,36 @@ export function LiveRecordingWorkspace({
       signal: template.signal,
     };
 
-    setEntries((prev) => [...prev, newEntry]);
+    setMockEntries((prev) => [...prev, newEntry]);
     setInterimIndex((prev) => (prev + 1) % MOCK_INTERIM_SNIPPETS.length);
   }, []);
 
   useEffect(() => {
-    if (!isRecording) return;
+    if (isPersisted || !isRecording) return;
 
     const streamInterval = setInterval(() => {
       appendNextMockLine(elapsedSec);
     }, 4000);
 
     return () => clearInterval(streamInterval);
-  }, [isRecording, elapsedSec, appendNextMockLine]);
+  }, [isPersisted, isRecording, elapsedSec, appendNextMockLine]);
+
+  const entries: TimelineEntry[] = useMemo(() => {
+    if (!isPersisted) {
+      return mockEntries.map((item) => ({
+        ...item,
+        isHighlighted: item.isHighlighted || Boolean(highlightedIds[item.id]),
+      }));
+    }
+
+    return finalTurns.map((turn) => ({
+      id: turn.id,
+      speaker: "Speaker 1",
+      text: turn.text,
+      timestampSec: Math.floor(turn.startMs / 1000),
+      isHighlighted: Boolean(highlightedIds[turn.id]),
+    }));
+  }, [finalTurns, highlightedIds, isPersisted, mockEntries]);
 
   useEffect(() => {
     const el = scrollContainerRef.current;
@@ -175,7 +250,7 @@ export function LiveRecordingWorkspace({
       top: el.scrollHeight,
       behavior: "smooth",
     });
-  }, [entries.length, isAutoScroll]);
+  }, [entries.length, partialText, isAutoScroll]);
 
   const handleTimelineScroll = () => {
     const el = scrollContainerRef.current;
@@ -211,11 +286,7 @@ export function LiveRecordingWorkspace({
         text: targetEntry.text,
       };
 
-      setEntries((prev) =>
-        prev.map((item) =>
-          item.id === targetEntry.id ? { ...item, isHighlighted: true } : item
-        )
-      );
+      setHighlightedIds((prev) => ({ ...prev, [targetEntry.id]: true }));
       setPulseLineId(targetEntry.id);
       setHighlights((prev) => [highlightRecord, ...prev]);
       setSaveNotice(`Bookmarked @ ${formatShortTimestamp(elapsedSec)}`);
@@ -243,14 +314,95 @@ export function LiveRecordingWorkspace({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleHighlightMoment]);
 
+  const saveTranscript = async (
+    turnsToPersist: PersistedTranscriptItem[]
+  ): Promise<boolean> => {
+    const ownerToken = getOwnerToken(meeting.id)?.trim() ?? "";
+    if (!ownerToken) {
+      setPersistError(
+        "Unable to save transcript because this browser does not hold the meeting owner token."
+      );
+      return false;
+    }
+
+    const safePayload = turnsToPersist.map((item) => ({
+      id: item.id,
+      speaker: "Speaker 1",
+      text: item.text,
+      startMs: item.startMs,
+      endMs: item.endMs,
+    }));
+
+    try {
+      const response = await fetch(`/api/meetings/${meeting.id}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          ownerToken,
+          transcript: safePayload,
+          status: "processing",
+        }),
+      });
+
+      const data = (await response.json().catch(() => ({}))) as {
+        error?: string;
+      };
+
+      if (!response.ok) {
+        setPersistError(
+          data.error ?? "Failed to save transcript to MongoDB."
+        );
+        return false;
+      }
+
+      pendingTurnsForRetryRef.current = null;
+      return true;
+    } catch {
+      setPersistError(
+        "Network error while saving the transcript. Retry saving or open notes directly."
+      );
+      return false;
+    }
+  };
+
   const handleEndAndSummarize = async () => {
     if (isEnding) return;
     setIsEnding(true);
-    await stopCapture();
-    router.push(`/meetings/${meeting.id}`);
+    setPersistError(null);
+
+    if (!isPersisted) {
+      await stopCapture();
+      router.push(`/meetings/${meeting.id}`);
+      return;
+    }
+
+    let saved = false;
+    try {
+      // Steps (a), (b), (c): Stop sending audio, send Terminate, wait up to 4s for final Turn/Termination.
+      const finalTranscript =
+        pendingTurnsForRetryRef.current ?? (await finalizeTranscription());
+      pendingTurnsForRetryRef.current = finalTranscript;
+
+      // Step (d): Persist final transcript via PATCH.
+      saved = await saveTranscript(finalTranscript);
+    } finally {
+      // Step (e): Always stop MediaRecorder, all media tracks, and close AudioContext.
+      await stopCapture();
+    }
+
+    if (saved) {
+      // Step (f): Navigate to post-meeting notes page once saved and hardware is released.
+      router.push(`/meetings/${meeting.id}`);
+      return;
+    }
+
+    setIsEnding(false);
   };
 
   const mockSignals = useMemo(() => {
+    if (isPersisted) return [];
     return entries
       .filter((entry) => Boolean(entry.signal))
       .map((entry) => ({
@@ -261,7 +413,7 @@ export function LiveRecordingWorkspace({
         summary: entry.signal!.summary,
       }))
       .reverse();
-  }, [entries]);
+  }, [entries, isPersisted]);
 
   const interimSnippet = MOCK_INTERIM_SNIPPETS[interimIndex];
 
@@ -392,7 +544,8 @@ export function LiveRecordingWorkspace({
             <Button
               type="button"
               onClick={() => handleHighlightMoment()}
-              className="h-10 rounded-xl border border-ink/20 bg-lime px-4 text-xs font-semibold text-ink hover:bg-lime/85"
+              disabled={entries.length === 0}
+              className="h-10 rounded-xl border border-ink/20 bg-lime px-4 text-xs font-semibold text-ink hover:bg-lime/85 disabled:opacity-45"
             >
               <Bookmark className="size-3.5" />
               <span>Highlight Moment</span>
@@ -410,7 +563,7 @@ export function LiveRecordingWorkspace({
               {isEnding ? (
                 <>
                   <Loader2 className="size-3.5 animate-spin" />
-                  <span>Ending...</span>
+                  <span>Saving Transcript...</span>
                 </>
               ) : (
                 <>
@@ -425,6 +578,41 @@ export function LiveRecordingWorkspace({
 
       {/* Pre-capture Prompt / Error Alert Strip */}
       <div className="mx-auto w-full max-w-7xl space-y-3 px-5 pt-5">
+        {persistError && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-4 rounded-[16px] border border-ink/25 bg-white px-5 py-4 shadow-[0_1px_3px_rgba(16,42,44,0.06)]"
+          >
+            <div className="flex items-start gap-3">
+              <AlertCircle className="mt-0.5 size-4 shrink-0 text-ink" />
+              <div className="space-y-0.5">
+                <div className="text-sm font-semibold text-ink">
+                  Unable to save transcript
+                </div>
+                <p className="text-xs leading-relaxed text-ink-muted">
+                  {persistError}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Link
+                href={`/meetings/${meeting.id}`}
+                className="inline-flex h-9 items-center rounded-xl border border-border bg-white px-3 text-xs font-semibold text-ink hover:bg-ivory"
+              >
+                Open Notes Anyway
+              </Link>
+              <Button
+                type="button"
+                onClick={() => void handleEndAndSummarize()}
+                className="h-9 rounded-xl bg-ink px-4 text-xs font-semibold text-ivory hover:bg-ink/90"
+              >
+                <RotateCcw className="size-3.5" />
+                <span>Retry Save</span>
+              </Button>
+            </div>
+          </div>
+        )}
+
         {captureError && (
           <div
             role="alert"
@@ -462,6 +650,54 @@ export function LiveRecordingWorkspace({
           </div>
         )}
 
+        {isPersisted && transcriptionError && isRecording && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-4 rounded-[16px] border border-ink/25 bg-white px-5 py-4 shadow-[0_1px_3px_rgba(16,42,44,0.06)]"
+          >
+            <div className="flex items-start gap-3">
+              {transcriptionError.kind === "network_offline" ? (
+                <WifiOff className="mt-0.5 size-4 shrink-0 text-ink" />
+              ) : (
+                <AlertTriangle className="mt-0.5 size-4 shrink-0 text-ink" />
+              )}
+              <div className="space-y-0.5">
+                <div className="text-sm font-semibold text-ink">
+                  {transcriptionError.title}
+                </div>
+                <p className="text-xs leading-relaxed text-ink-muted">
+                  {transcriptionError.message}
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              onClick={reconnectTranscription}
+              className="h-9 rounded-xl bg-ink px-4 text-xs font-semibold text-ivory hover:bg-ink/90"
+            >
+              <RotateCcw className="size-3.5" />
+              <span>Reconnect</span>
+            </Button>
+          </div>
+        )}
+
+        {isPersisted &&
+          noTranscriptWarning &&
+          isRecording &&
+          !transcriptionError && (
+            <div
+              role="status"
+              className="flex items-center gap-3 rounded-[16px] border border-border bg-white px-5 py-3 text-xs text-ink-muted"
+            >
+              <Info className="size-4 shrink-0 text-aqua" />
+              <span>
+                Connected to AssemblyAI, but no speech transcript has been
+                received yet. Check that your microphone is unmuted or tab audio
+                is playing.
+              </span>
+            </div>
+          )}
+
         {!isRecording && !captureError && (
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-[16px] border border-border bg-white px-5 py-4 shadow-[0_1px_2px_rgba(16,42,44,0.04)]">
             <div className="flex items-start gap-3">
@@ -483,8 +719,10 @@ export function LiveRecordingWorkspace({
                       <span className="font-semibold text-ink">
                         &ldquo;Share tab audio&rdquo;
                       </span>{" "}
-                      along with microphone permission. Audio stays in memory
-                      only and is discarded when recording stops.
+                      along with microphone permission.{" "}
+                      {isPersisted
+                        ? "Live AssemblyAI transcription starts automatically once capture begins."
+                        : "Audio stays in memory only."}
                     </>
                   ) : (
                     <>
@@ -492,8 +730,10 @@ export function LiveRecordingWorkspace({
                       <span className="font-semibold text-ink">
                         Start Audio Capture
                       </span>{" "}
-                      and allow microphone access to begin local Web Audio
-                      monitoring. Audio stays in memory only.
+                      and allow microphone access.{" "}
+                      {isPersisted
+                        ? "Live AssemblyAI transcription starts automatically once capture begins."
+                        : "Audio stays in memory only."}
                     </>
                   )}
                 </p>
@@ -536,13 +776,41 @@ export function LiveRecordingWorkspace({
             )}
             {formatSourceModeLabel(activeSourceMode)}
           </Badge>
-          {isRecording && mimeType ? (
-            <Badge className="rounded-full border border-aqua/40 bg-aqua/15 px-2.5 py-0.5 font-mono text-[11px] font-medium text-ink">
-              In-Memory · {mimeType.split(";")[0]}
+
+          {isPersisted && isRecording && (
+            <Badge
+              className={cn(
+                "rounded-full border px-2.5 py-0.5 text-xs font-semibold text-ink",
+                connectionState === "live"
+                  ? "border-aqua/45 bg-aqua/15"
+                  : connectionState === "error"
+                    ? "border-ink/25 bg-ivory"
+                    : "border-border bg-white"
+              )}
+            >
+              <span
+                className={cn(
+                  "mr-1.5 h-1.5 w-1.5 rounded-full",
+                  connectionState === "live"
+                    ? "bg-aqua"
+                    : connectionState === "error"
+                      ? "bg-ink"
+                      : "animate-pulse bg-ink-muted"
+                )}
+              />
+              {CONNECTION_LABELS[connectionState]}
             </Badge>
-          ) : (
+          )}
+
+          {isRecording && mimeType && (
+            <Badge className="rounded-full border border-border bg-white px-2.5 py-0.5 font-mono text-[11px] font-medium text-ink-muted">
+              {mimeType.split(";")[0]}
+            </Badge>
+          )}
+
+          {!isPersisted && (
             <Badge className="rounded-full border border-border bg-white px-2.5 py-0.5 text-xs font-medium text-ink-muted">
-              Mock Transcript UI
+              Mock Transcript Preview
             </Badge>
           )}
         </div>
@@ -554,15 +822,17 @@ export function LiveRecordingWorkspace({
               {saveNotice}
             </span>
           )}
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => appendNextMockLine(elapsedSec)}
-            className="h-8 rounded-lg border-border bg-white px-3 text-xs font-medium text-ink hover:bg-secondary"
-          >
-            <Plus className="size-3.5" />
-            <span>Add Mock Turn</span>
-          </Button>
+          {!isPersisted && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => appendNextMockLine(elapsedSec)}
+              className="h-8 rounded-lg border-border bg-white px-3 text-xs font-medium text-ink hover:bg-secondary"
+            >
+              <Plus className="size-3.5" />
+              <span>Add Mock Turn</span>
+            </Button>
+          )}
         </div>
       </div>
 
@@ -577,7 +847,7 @@ export function LiveRecordingWorkspace({
                   Live Conversation Timeline
                 </CardTitle>
                 <span className="rounded-full border border-border bg-ivory px-2.5 py-0.5 font-mono text-[11px] text-ink-muted">
-                  {entries.length} turns
+                  {entries.length} {entries.length === 1 ? "turn" : "turns"}
                 </span>
               </div>
 
@@ -586,10 +856,12 @@ export function LiveRecordingWorkspace({
                   <span className="h-2 w-2 rounded-full bg-ink" />
                   Speaker 1
                 </span>
-                <span className="inline-flex items-center gap-1.5 font-medium text-ink">
-                  <span className="h-2 w-2 rounded-full bg-aqua" />
-                  Speaker 2
-                </span>
+                {!isPersisted && (
+                  <span className="inline-flex items-center gap-1.5 font-medium text-ink">
+                    <span className="h-2 w-2 rounded-full bg-aqua" />
+                    Speaker 2
+                  </span>
+                )}
               </div>
             </CardHeader>
 
@@ -598,108 +870,149 @@ export function LiveRecordingWorkspace({
               onScroll={handleTimelineScroll}
               className="relative flex-1 overflow-y-auto px-6 py-6"
             >
-              <div className="relative pl-6 before:absolute before:top-2 before:bottom-2 before:left-[9px] before:w-px before:bg-border">
-                <div className="space-y-5">
-                  {entries.map((entry) => {
-                    const isSpeakerTwo = entry.speaker === "Speaker 2";
-                    const isPulsing = pulseLineId === entry.id;
+              {entries.length === 0 && !isRecording ? (
+                <div className="flex h-full flex-col items-center justify-center text-center">
+                  <p className="max-w-sm text-sm leading-relaxed text-ink-muted">
+                    Click{" "}
+                    <span className="font-semibold text-ink">
+                      Start Audio Capture
+                    </span>{" "}
+                    to stream audio to AssemblyAI and see live transcript lines
+                    appear here.
+                  </p>
+                </div>
+              ) : (
+                <div className="relative pl-6 before:absolute before:top-2 before:bottom-2 before:left-[9px] before:w-px before:bg-border">
+                  <div className="space-y-5">
+                    {entries.map((entry) => {
+                      const isSpeakerTwo = entry.speaker === "Speaker 2";
+                      const isPulsing = pulseLineId === entry.id;
 
-                    return (
-                      <div
-                        key={entry.id}
-                        ref={(el) => {
-                          rowRefs.current[entry.id] = el;
-                        }}
-                        className={cn(
-                          "animate-transcript-in group relative rounded-[14px] border bg-white p-4 transition-colors",
-                          entry.isHighlighted
-                            ? "border-ink/30 bg-lime/20"
-                            : "border-border hover:border-ink/25",
-                          isPulsing && "animate-highlight-ring"
-                        )}
-                      >
-                        <span
-                          aria-hidden="true"
+                      return (
+                        <div
+                          key={entry.id}
+                          ref={(el) => {
+                            rowRefs.current[entry.id] = el;
+                          }}
                           className={cn(
-                            "absolute top-5 -left-[22px] h-3 w-3 rounded-full border-2 border-white",
+                            "animate-transcript-in group relative rounded-[14px] border bg-white p-4 transition-colors",
                             entry.isHighlighted
-                              ? "bg-lime ring-2 ring-ink/30"
-                              : isSpeakerTwo
-                                ? "bg-aqua"
-                                : "bg-ink"
+                              ? "border-ink/30 bg-lime/20"
+                              : "border-border hover:border-ink/25",
+                            isPulsing && "animate-highlight-ring"
                           )}
-                        />
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "absolute top-5 -left-[22px] h-3 w-3 rounded-full border-2 border-white",
+                              entry.isHighlighted
+                                ? "bg-lime ring-2 ring-ink/30"
+                                : isSpeakerTwo
+                                  ? "bg-aqua"
+                                  : "bg-ink"
+                            )}
+                          />
 
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2.5">
-                            <span
-                              className={cn(
-                                "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold text-ink",
-                                isSpeakerTwo
-                                  ? "border-aqua/45 bg-aqua/12"
-                                  : "border-ink/15 bg-ivory"
-                              )}
-                            >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5">
                               <span
                                 className={cn(
-                                  "h-1.5 w-1.5 rounded-full",
-                                  isSpeakerTwo ? "bg-aqua" : "bg-ink"
+                                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold text-ink",
+                                  isSpeakerTwo
+                                    ? "border-aqua/45 bg-aqua/12"
+                                    : "border-ink/15 bg-ivory"
                                 )}
-                              />
-                              {entry.speaker}
-                            </span>
-
-                            <span className="font-mono text-xs font-medium text-ink-muted tabular-nums">
-                              {formatShortTimestamp(entry.timestampSec)}
-                            </span>
-
-                            {entry.isHighlighted && (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-ink/20 bg-lime px-2 py-0.5 text-[11px] font-semibold text-ink">
-                                <Bookmark className="size-3" />
-                                Highlighted
+                              >
+                                <span
+                                  className={cn(
+                                    "h-1.5 w-1.5 rounded-full",
+                                    isSpeakerTwo ? "bg-aqua" : "bg-ink"
+                                  )}
+                                />
+                                {entry.speaker}
                               </span>
-                            )}
+
+                              <span className="font-mono text-xs font-medium text-ink-muted tabular-nums">
+                                {formatShortTimestamp(entry.timestampSec)}
+                              </span>
+
+                              {entry.isHighlighted && (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-ink/20 bg-lime px-2 py-0.5 text-[11px] font-semibold text-ink">
+                                  <Bookmark className="size-3" />
+                                  Highlighted
+                                </span>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleHighlightMoment(entry.id)}
+                              title="Bookmark this moment"
+                              className="inline-flex items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-[11px] font-medium text-ink-muted opacity-0 transition-opacity group-hover:opacity-100 hover:border-border hover:bg-ivory hover:text-ink focus-visible:opacity-100"
+                            >
+                              <Bookmark className="size-3" />
+                              <span>Bookmark</span>
+                            </button>
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={() => handleHighlightMoment(entry.id)}
-                            title="Bookmark this moment"
-                            className="inline-flex items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-[11px] font-medium text-ink-muted opacity-0 transition-opacity group-hover:opacity-100 hover:border-border hover:bg-ivory hover:text-ink focus-visible:opacity-100"
-                          >
-                            <Bookmark className="size-3" />
-                            <span>Bookmark</span>
-                          </button>
+                          <p className="mt-2.5 text-[15px] leading-relaxed text-ink">
+                            {entry.text}
+                          </p>
                         </div>
+                      );
+                    })}
 
-                        <p className="mt-2.5 text-[15px] leading-relaxed text-ink">
-                          {entry.text}
+                    {/* Live bottom partial transcript anchor */}
+                    {isRecording && isPersisted && (
+                      <div className="relative rounded-[14px] border border-dashed border-aqua/60 bg-ivory/70 p-4">
+                        <span
+                          aria-hidden="true"
+                          className="animate-rec-dot absolute top-5 -left-[22px] h-3 w-3 rounded-full border-2 border-white bg-aqua"
+                        />
+                        <div className="flex items-center gap-2.5">
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-white px-2.5 py-0.5 text-xs font-medium text-ink">
+                            Speaker 1
+                          </span>
+                          {partialStartMs !== null && (
+                            <span className="font-mono text-xs text-ink-muted tabular-nums">
+                              {formatShortTimestamp(
+                                Math.floor(partialStartMs / 1000)
+                              )}
+                            </span>
+                          )}
+                          <span className="font-mono text-[11px] text-ink-muted uppercase">
+                            {CONNECTION_LABELS[connectionState]}...
+                          </span>
+                        </div>
+                        <p className="mt-2 text-sm text-ink-muted">
+                          {partialText || "Listening for speech..."}
                         </p>
                       </div>
-                    );
-                  })}
+                    )}
 
-                  {isRecording && (
-                    <div className="relative rounded-[14px] border border-dashed border-aqua/60 bg-ivory/70 p-4">
-                      <span
-                        aria-hidden="true"
-                        className="animate-rec-dot absolute top-5 -left-[22px] h-3 w-3 rounded-full border-2 border-white bg-aqua"
-                      />
-                      <div className="flex items-center gap-2.5">
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-white px-2.5 py-0.5 text-xs font-medium text-ink-muted">
-                          {interimSnippet.speaker}
-                        </span>
-                        <span className="font-mono text-[11px] text-ink-muted uppercase">
-                          Capturing audio (mock transcript)...
-                        </span>
+                    {isRecording && !isPersisted && (
+                      <div className="relative rounded-[14px] border border-dashed border-aqua/60 bg-ivory/70 p-4">
+                        <span
+                          aria-hidden="true"
+                          className="animate-rec-dot absolute top-5 -left-[22px] h-3 w-3 rounded-full border-2 border-white bg-aqua"
+                        />
+                        <div className="flex items-center gap-2.5">
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-white px-2.5 py-0.5 text-xs font-medium text-ink-muted">
+                            {interimSnippet.speaker}
+                          </span>
+                          <span className="font-mono text-[11px] text-ink-muted uppercase">
+                            Capturing audio (mock transcript)...
+                          </span>
+                        </div>
+                        <p className="mt-2 text-sm text-ink-muted">
+                          {interimSnippet.text}
+                        </p>
                       </div>
-                      <p className="mt-2 text-sm text-ink-muted">
-                        {interimSnippet.text}
-                      </p>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             {!isAutoScroll && (
@@ -776,7 +1089,9 @@ export function LiveRecordingWorkspace({
                   Live Signals
                 </CardTitle>
                 <p className="mt-0.5 text-[11px] text-ink-muted">
-                  Decisions, action items, and questions from mock transcript
+                  {isPersisted
+                    ? "Decisions and action items will be extracted after summary"
+                    : "Decisions, action items, and questions from mock transcript"}
                 </p>
               </div>
               <span className="rounded-full border border-border bg-ivory px-2 py-0.5 font-mono text-[11px] text-ink-muted">
@@ -787,8 +1102,9 @@ export function LiveRecordingWorkspace({
             <CardContent className="max-h-[340px] space-y-3 overflow-y-auto p-4">
               {mockSignals.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-border bg-ivory px-4 py-5 text-center text-xs text-ink-muted">
-                  Signals will appear as decisions, action items, or questions
-                  emerge in the stream.
+                  {isPersisted
+                    ? "Real-time AI signals are not enabled in this milestone. Transcript turns are captured live above."
+                    : "Signals will appear as decisions, action items, or questions emerge in the stream."}
                 </div>
               ) : (
                 mockSignals.map((signal) => {

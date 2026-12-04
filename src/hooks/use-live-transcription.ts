@@ -1,0 +1,683 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { CaptureStatus } from "@/hooks/use-audio-capture";
+import type { PersistedTranscriptItem } from "@/types/meeting";
+
+export type TranscriptionConnectionState =
+  | "idle"
+  | "connecting"
+  | "live"
+  | "reconnecting"
+  | "error";
+
+export type TranscriptionErrorKind =
+  | "missing_api_key"
+  | "token_failed"
+  | "unsupported_audioworklet"
+  | "websocket_error"
+  | "network_offline"
+  | "session_terminated";
+
+export interface TranscriptionErrorState {
+  kind: TranscriptionErrorKind;
+  title: string;
+  message: string;
+}
+
+interface UseLiveTranscriptionOptions {
+  enabled: boolean;
+  captureStatus: CaptureStatus;
+  audioContext: AudioContext | null;
+  audioSourceNode: AudioNode | null;
+  initialTranscript?: PersistedTranscriptItem[];
+}
+
+interface UseLiveTranscriptionResult {
+  connectionState: TranscriptionConnectionState;
+  error: TranscriptionErrorState | null;
+  noTranscriptWarning: boolean;
+  partialText: string;
+  partialStartMs: number | null;
+  finalTurns: PersistedTranscriptItem[];
+  reconnect: () => void;
+  finalizeTranscription: () => Promise<PersistedTranscriptItem[]>;
+}
+
+interface AssemblyAiWord {
+  text?: string;
+  start?: number;
+  end?: number;
+}
+
+interface AssemblyAiMessage {
+  type?: string;
+  id?: string;
+  turn_order?: number;
+  end_of_turn?: boolean;
+  turn_is_formatted?: boolean;
+  transcript?: string;
+  words?: AssemblyAiWord[];
+  error?: string;
+}
+
+const ASSEMBLYAI_WS_URL = "wss://streaming.assemblyai.com/v3/ws";
+const SPEECH_MODEL = "assemblyai-stt-3-7-realtime";
+const TARGET_SAMPLE_RATE = 16000;
+const WORKLET_MODULE_PATH = "/worklets/pcm16-processor.js";
+const WORKLET_NAME = "pcm16-downsample-processor";
+const TERMINATE_WAIT_MS = 4000;
+const NO_TRANSCRIPT_TIMEOUT_MS = 14000;
+const MAX_AUTO_RECONNECTS = 2;
+
+const loadedContexts = new WeakSet<AudioContext>();
+
+function extractWordTiming(
+  words: AssemblyAiWord[] | undefined,
+  fallbackMs: number
+): { startMs: number; endMs: number } {
+  if (!Array.isArray(words) || words.length === 0) {
+    const safe = Math.max(0, Math.round(fallbackMs));
+    return { startMs: safe, endMs: safe };
+  }
+
+  let firstStart: number | null = null;
+  let lastEnd: number | null = null;
+
+  for (const word of words) {
+    if (
+      firstStart === null &&
+      typeof word.start === "number" &&
+      Number.isFinite(word.start) &&
+      word.start >= 0
+    ) {
+      firstStart = Math.round(word.start);
+    }
+    if (
+      typeof word.end === "number" &&
+      Number.isFinite(word.end) &&
+      word.end >= 0
+    ) {
+      lastEnd = Math.round(word.end);
+    }
+  }
+
+  const startMs = firstStart ?? Math.max(0, Math.round(fallbackMs));
+  const endMs = Math.max(startMs, lastEnd ?? startMs);
+  return { startMs, endMs };
+}
+
+/**
+ * Streams 16 kHz mono PCM16 audio via AudioWorklet to AssemblyAI Streaming v3
+ * using ephemeral tokens minted by POST /api/stt/token.
+ */
+export function useLiveTranscription({
+  enabled,
+  captureStatus,
+  audioContext,
+  audioSourceNode,
+  initialTranscript = [],
+}: UseLiveTranscriptionOptions): UseLiveTranscriptionResult {
+  const [connectionState, setConnectionState] =
+    useState<TranscriptionConnectionState>("idle");
+  const [error, setError] = useState<TranscriptionErrorState | null>(null);
+  const [noTranscriptWarning, setNoTranscriptWarning] = useState(false);
+  const [partialText, setPartialText] = useState("");
+  const [partialStartMs, setPartialStartMs] = useState<number | null>(null);
+  const [finalTurns, setFinalTurns] =
+    useState<PersistedTranscriptItem[]>(initialTranscript);
+  const [connectGeneration, setConnectGeneration] = useState(0);
+
+  const finalTurnsRef = useRef<PersistedTranscriptItem[]>(initialTranscript);
+  const wsRef = useRef<WebSocket | null>(null);
+  const workletNodeRef = useRef<AudioWorkletNode | null>(null);
+  const silentGainRef = useRef<GainNode | null>(null);
+  const isSendingAudioRef = useRef(false);
+  const isFinalizingRef = useRef(false);
+  const sessionSeqRef = useRef(0);
+  const sessionStartTimeRef = useRef<number>(0);
+  const reconnectAttemptsRef = useRef(0);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const noTranscriptTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const hasReceivedAnyTranscriptRef = useRef(initialTranscript.length > 0);
+  const terminationWaiterRef = useRef<(() => void) | null>(null);
+
+  const clearTimers = useCallback(() => {
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    if (noTranscriptTimerRef.current) {
+      clearTimeout(noTranscriptTimerRef.current);
+      noTranscriptTimerRef.current = null;
+    }
+  }, []);
+
+  const teardownAudioNodes = useCallback(() => {
+    isSendingAudioRef.current = false;
+
+    const worklet = workletNodeRef.current;
+    workletNodeRef.current = null;
+    if (worklet) {
+      try {
+        worklet.port.postMessage({ type: "stop" });
+      } catch {
+        // Ignore closed port errors.
+      }
+      worklet.port.onmessage = null;
+      try {
+        worklet.disconnect();
+      } catch {
+        // Ignore disconnect errors.
+      }
+    }
+
+    const silentGain = silentGainRef.current;
+    silentGainRef.current = null;
+    if (silentGain) {
+      try {
+        silentGain.disconnect();
+      } catch {
+        // Ignore disconnect errors.
+      }
+    }
+  }, []);
+
+  const closeSocket = useCallback((code = 1000, reason = "Client closed") => {
+    const ws = wsRef.current;
+    wsRef.current = null;
+    if (!ws) return;
+
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.onclose = null;
+
+    if (
+      ws.readyState === WebSocket.OPEN ||
+      ws.readyState === WebSocket.CONNECTING
+    ) {
+      try {
+        ws.close(code, reason);
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }, []);
+
+  const cleanupAll = useCallback(() => {
+    clearTimers();
+    teardownAudioNodes();
+    closeSocket();
+  }, [clearTimers, closeSocket, teardownAudioNodes]);
+
+  const reconnect = useCallback(() => {
+    reconnectAttemptsRef.current = 0;
+    setError(null);
+    setConnectGeneration((prev) => prev + 1);
+  }, []);
+
+  const finalizeTranscription = useCallback(async (): Promise<
+    PersistedTranscriptItem[]
+  > => {
+    isFinalizingRef.current = true;
+    clearTimers();
+
+    // Step (a): Stop streaming new audio frames and flush trailing samples.
+    const worklet = workletNodeRef.current;
+    if (worklet) {
+      try {
+        worklet.port.postMessage({ type: "flush" });
+      } catch {
+        // Ignore port failures during teardown.
+      }
+    }
+    teardownAudioNodes();
+
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      // Step (b) & (c): Send Terminate and wait up to 4s for final Turn & Termination.
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          terminationWaiterRef.current = null;
+          clearTimeout(timeoutId);
+          resolve();
+        };
+
+        const timeoutId = setTimeout(finish, TERMINATE_WAIT_MS);
+        terminationWaiterRef.current = finish;
+
+        try {
+          ws.send(JSON.stringify({ type: "Terminate" }));
+        } catch {
+          finish();
+        }
+      });
+    }
+
+    closeSocket();
+    setPartialText("");
+    setPartialStartMs(null);
+    setConnectionState("idle");
+    isFinalizingRef.current = false;
+
+    return finalTurnsRef.current;
+  }, [clearTimers, closeSocket, teardownAudioNodes]);
+
+  // Monitor browser offline/online transitions while transcription is enabled.
+  useEffect(() => {
+    if (!enabled) return;
+
+    const handleOffline = () => {
+      if (captureStatus === "recording" && !isFinalizingRef.current) {
+        setConnectionState("reconnecting");
+        setError({
+          kind: "network_offline",
+          title: "Network connection interrupted",
+          message:
+            "Waiting for internet connectivity to resume live transcription.",
+        });
+      }
+    };
+
+    const handleOnline = () => {
+      if (captureStatus === "recording" && !isFinalizingRef.current) {
+        setError(null);
+        setConnectGeneration((prev) => prev + 1);
+      }
+    };
+
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("online", handleOnline);
+    return () => {
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("online", handleOnline);
+    };
+  }, [captureStatus, enabled]);
+
+  // Establish token + AudioWorklet + AssemblyAI WebSocket once audio capture is active.
+  useEffect(() => {
+    if (!enabled) {
+      cleanupAll();
+      return;
+    }
+
+    if (
+      captureStatus !== "recording" ||
+      !audioContext ||
+      !audioSourceNode
+    ) {
+      cleanupAll();
+      if (captureStatus !== "recording") {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setPartialText("");
+        setPartialStartMs(null);
+        setNoTranscriptWarning(false);
+        setConnectionState("idle");
+      }
+      return;
+    }
+
+    let cancelled = false;
+    isFinalizingRef.current = false;
+
+    const startSession = async () => {
+      setError(null);
+      setConnectionState(
+        reconnectAttemptsRef.current > 0 ? "reconnecting" : "connecting"
+      );
+
+      // Verify AudioWorklet support before fetching a temporary token.
+      if (
+        typeof AudioWorkletNode === "undefined" ||
+        !audioContext.audioWorklet
+      ) {
+        setConnectionState("error");
+        setError({
+          kind: "unsupported_audioworklet",
+          title: "AudioWorklet is not supported",
+          message:
+            "This browser does not support AudioWorklet audio streaming. Use a current desktop Chrome or Edge browser.",
+        });
+        return;
+      }
+
+      // 1. Mint temporary AssemblyAI streaming token from our server route.
+      let tempToken: string;
+      try {
+        const tokenRes = await fetch("/api/stt/token", {
+          method: "POST",
+          cache: "no-store",
+        });
+        const tokenData = (await tokenRes.json().catch(() => ({}))) as {
+          token?: string;
+          error?: string;
+        };
+
+        if (!tokenRes.ok || !tokenData.token) {
+          if (cancelled) return;
+          setConnectionState("error");
+          setError({
+            kind:
+              tokenRes.status === 503 ? "missing_api_key" : "token_failed",
+            title:
+              tokenRes.status === 503
+                ? "AssemblyAI API key missing"
+                : "Could not start live transcription",
+            message:
+              tokenData.error ??
+              "Failed to mint temporary AssemblyAI streaming token.",
+          });
+          return;
+        }
+        tempToken = tokenData.token;
+      } catch {
+        if (cancelled) return;
+        setConnectionState("error");
+        setError({
+          kind: "token_failed",
+          title: "Token request failed",
+          message:
+            "Network error while requesting a temporary streaming token.",
+        });
+        return;
+      }
+
+      if (cancelled) return;
+
+      // 2. Load AudioWorklet module if not already registered on this AudioContext.
+      try {
+        if (!loadedContexts.has(audioContext)) {
+          await audioContext.audioWorklet.addModule(WORKLET_MODULE_PATH);
+          loadedContexts.add(audioContext);
+        }
+      } catch {
+        if (cancelled) return;
+        setConnectionState("error");
+        setError({
+          kind: "unsupported_audioworklet",
+          title: "AudioWorklet initialization failed",
+          message:
+            "Could not initialize the browser AudioWorklet PCM converter.",
+        });
+        return;
+      }
+
+      if (cancelled) return;
+
+      // 3. Open AssemblyAI Streaming v3 WebSocket.
+      const wsParams = new URLSearchParams({
+        token: tempToken,
+        speech_model: SPEECH_MODEL,
+        sample_rate: String(TARGET_SAMPLE_RATE),
+        format_turns: "true",
+      });
+
+      const wsUrl = `${ASSEMBLYAI_WS_URL}?${wsParams.toString()}`;
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(wsUrl);
+        ws.binaryType = "arraybuffer";
+      } catch {
+        if (cancelled) return;
+        setConnectionState("error");
+        setError({
+          kind: "websocket_error",
+          title: "WebSocket connection failed",
+          message:
+            "Unable to open a WebSocket connection to AssemblyAI streaming.",
+        });
+        return;
+      }
+
+      wsRef.current = ws;
+      sessionSeqRef.current += 1;
+      const currentSessionSeq = sessionSeqRef.current;
+      sessionStartTimeRef.current = Date.now();
+
+      const scheduleNoTranscriptCheck = () => {
+        if (noTranscriptTimerRef.current) {
+          clearTimeout(noTranscriptTimerRef.current);
+        }
+        noTranscriptTimerRef.current = setTimeout(() => {
+          if (!cancelled && !hasReceivedAnyTranscriptRef.current) {
+            setNoTranscriptWarning(true);
+          }
+        }, NO_TRANSCRIPT_TIMEOUT_MS);
+      };
+
+      ws.onopen = () => {
+        if (cancelled) {
+          closeSocket();
+          return;
+        }
+
+        // Attach AudioWorkletNode once socket handshake succeeds.
+        try {
+          const workletNode = new AudioWorkletNode(audioContext, WORKLET_NAME, {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            channelCount: 1,
+          });
+          const silentGain = audioContext.createGain();
+          silentGain.gain.value = 0;
+
+          workletNode.port.onmessage = (event: MessageEvent<ArrayBuffer>) => {
+            if (
+              cancelled ||
+              !isSendingAudioRef.current ||
+              ws.readyState !== WebSocket.OPEN
+            ) {
+              return;
+            }
+            if (event.data instanceof ArrayBuffer && event.data.byteLength > 0) {
+              try {
+                ws.send(event.data);
+              } catch {
+                // Handled by socket onerror/onclose.
+              }
+            }
+          };
+
+          audioSourceNode.connect(workletNode);
+          workletNode.connect(silentGain);
+          silentGain.connect(audioContext.destination);
+
+          workletNodeRef.current = workletNode;
+          silentGainRef.current = silentGain;
+          isSendingAudioRef.current = true;
+          scheduleNoTranscriptCheck();
+        } catch {
+          setConnectionState("error");
+          setError({
+            kind: "unsupported_audioworklet",
+            title: "AudioWorklet node failed",
+            message:
+              "Could not connect the AudioWorklet node to the live audio graph.",
+          });
+          closeSocket();
+        }
+      };
+
+      ws.onmessage = (event: MessageEvent<string>) => {
+        if (typeof event.data !== "string") return;
+
+        let msg: AssemblyAiMessage;
+        try {
+          msg = JSON.parse(event.data) as AssemblyAiMessage;
+        } catch {
+          return;
+        }
+
+        if (msg.type === "Begin") {
+          reconnectAttemptsRef.current = 0;
+          setError(null);
+          setConnectionState("live");
+          return;
+        }
+
+        if (msg.type === "Turn") {
+          const rawTranscript =
+            typeof msg.transcript === "string" ? msg.transcript.trim() : "";
+
+          if (rawTranscript.length > 0) {
+            hasReceivedAnyTranscriptRef.current = true;
+            setNoTranscriptWarning(false);
+          }
+
+          const elapsedMs = Date.now() - sessionStartTimeRef.current;
+          const { startMs, endMs } = extractWordTiming(msg.words, elapsedMs);
+
+          if (!msg.end_of_turn) {
+            setPartialText(rawTranscript);
+            setPartialStartMs(rawTranscript.length > 0 ? startMs : null);
+            return;
+          }
+
+          setPartialText("");
+          setPartialStartMs(null);
+
+          if (!rawTranscript) {
+            return;
+          }
+
+          const turnKey =
+            typeof msg.turn_order === "number"
+              ? `turn-${currentSessionSeq}-${msg.turn_order}`
+              : `turn-${currentSessionSeq}-${Date.now()}`;
+
+          const nextTurn: PersistedTranscriptItem = {
+            id: turnKey,
+            speaker: "Speaker 1",
+            text: rawTranscript,
+            startMs,
+            endMs,
+          };
+
+          setFinalTurns((prev) => {
+            const existingIdx = prev.findIndex((item) => item.id === turnKey);
+            let nextList: PersistedTranscriptItem[];
+            if (existingIdx >= 0) {
+              nextList = [...prev];
+              nextList[existingIdx] = nextTurn;
+            } else {
+              nextList = [...prev, nextTurn];
+            }
+            finalTurnsRef.current = nextList;
+            return nextList;
+          });
+          return;
+        }
+
+        if (msg.type === "Termination") {
+          if (isFinalizingRef.current) {
+            terminationWaiterRef.current?.();
+            return;
+          }
+
+          teardownAudioNodes();
+          closeSocket();
+          setConnectionState("error");
+          setError({
+            kind: "session_terminated",
+            title: "Transcription session terminated",
+            message:
+              "AssemblyAI ended the streaming session. Click Reconnect to open a fresh session.",
+          });
+          return;
+        }
+
+        if (msg.type === "Error" || typeof msg.error === "string") {
+          setConnectionState("error");
+          setError({
+            kind: "websocket_error",
+            title: "AssemblyAI streaming error",
+            message:
+              typeof msg.error === "string" && msg.error.trim().length > 0
+                ? msg.error
+                : "AssemblyAI reported a streaming error.",
+          });
+        }
+      };
+
+      ws.onerror = () => {
+        if (cancelled || isFinalizingRef.current) return;
+        // Let onclose drive reconnect or final error transition cleanly.
+      };
+
+      ws.onclose = (closeEvent) => {
+        if (cancelled) return;
+
+        if (isFinalizingRef.current) {
+          terminationWaiterRef.current?.();
+          return;
+        }
+
+        teardownAudioNodes();
+        wsRef.current = null;
+
+        const cleanNormalClose = closeEvent.code === 1000;
+        if (cleanNormalClose) {
+          setConnectionState("idle");
+          return;
+        }
+
+        if (
+          reconnectAttemptsRef.current < MAX_AUTO_RECONNECTS &&
+          typeof navigator !== "undefined" &&
+          navigator.onLine !== false
+        ) {
+          reconnectAttemptsRef.current += 1;
+          setConnectionState("reconnecting");
+          reconnectTimerRef.current = setTimeout(() => {
+            if (!cancelled) {
+              setConnectGeneration((prev) => prev + 1);
+            }
+          }, 1200);
+          return;
+        }
+
+        setConnectionState("error");
+        setError({
+          kind: "websocket_error",
+          title: "Live transcription disconnected",
+          message:
+            closeEvent.reason ||
+            "The AssemblyAI WebSocket connection closed unexpectedly. Click Reconnect to resume.",
+        });
+      };
+    };
+
+    void startSession();
+
+    return () => {
+      cancelled = true;
+      cleanupAll();
+    };
+  }, [
+    audioContext,
+    audioSourceNode,
+    captureStatus,
+    cleanupAll,
+    closeSocket,
+    connectGeneration,
+    enabled,
+    teardownAudioNodes,
+  ]);
+
+  return {
+    connectionState,
+    error,
+    noTranscriptWarning,
+    partialText,
+    partialStartMs,
+    finalTurns,
+    reconnect,
+    finalizeTranscription,
+  };
+}

@@ -34,6 +34,8 @@ interface UseAudioCaptureResult {
   elapsedSec: number;
   isMicMuted: boolean;
   analyser: AnalyserNode | null;
+  audioContext: AudioContext | null;
+  audioSourceNode: AudioNode | null;
   mimeType: string | null;
   startCapture: () => Promise<void>;
   stopCapture: () => Promise<void>;
@@ -158,6 +160,8 @@ export function useAudioCapture({
   const [elapsedSec, setElapsedSec] = useState(0);
   const [isMicMuted, setIsMicMuted] = useState(false);
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
+  const [audioContextState, setAudioContextState] = useState<AudioContext | null>(null);
+  const [audioSourceNode, setAudioSourceNode] = useState<AudioNode | null>(null);
   const [mimeType, setMimeType] = useState<string | null>(null);
 
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -206,6 +210,8 @@ export function useAudioCapture({
       const ctx = audioContextRef.current;
       audioContextRef.current = null;
       setAnalyser(null);
+      setAudioSourceNode(null);
+      setAudioContextState(null);
 
       if (ctx && ctx.state !== "closed") {
         try {
@@ -357,10 +363,11 @@ export function useAudioCapture({
 
       micStreamRef.current = micStream;
 
-      // Build Web Audio mixer graph: mic (+ tab audio) -> destination + AnalyserNode.
+      // Build Web Audio mixer graph: mic (+ tab audio) -> mixBus -> destination + AnalyserNode.
       let audioContext: AudioContext;
       let destination: MediaStreamAudioDestinationNode;
       let analyserNode: AnalyserNode;
+      let mixNode: GainNode;
 
       try {
         audioContext = new AudioCtxCtor();
@@ -372,12 +379,16 @@ export function useAudioCapture({
         analyserNode.fftSize = 128;
         analyserNode.smoothingTimeConstant = 0.78;
 
+        mixNode = audioContext.createGain();
+        mixNode.gain.value = 1;
+        mixNode.connect(destination);
+        mixNode.connect(analyserNode);
+
         const micSource = audioContext.createMediaStreamSource(micStream);
         const micGain = audioContext.createGain();
         micGain.gain.value = 1;
         micSource.connect(micGain);
-        micGain.connect(destination);
-        micGain.connect(analyserNode);
+        micGain.connect(mixNode);
         micGainRef.current = micGain;
 
         if (displayStream) {
@@ -386,12 +397,13 @@ export function useAudioCapture({
           const tabGain = audioContext.createGain();
           tabGain.gain.value = 1;
           tabSource.connect(tabGain);
-          tabGain.connect(destination);
-          tabGain.connect(analyserNode);
+          tabGain.connect(mixNode);
         }
 
         audioContextRef.current = audioContext;
         setAnalyser(analyserNode);
+        setAudioSourceNode(mixNode);
+        setAudioContextState(audioContext);
       } catch {
         stopStreamTracks(micStream);
         stopStreamTracks(displayStream);
@@ -485,6 +497,8 @@ export function useAudioCapture({
     elapsedSec,
     isMicMuted,
     analyser,
+    audioContext: audioContextState,
+    audioSourceNode,
     mimeType,
     startCapture,
     stopCapture,

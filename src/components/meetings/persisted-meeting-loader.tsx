@@ -36,7 +36,15 @@ function detailToViewModel(detail: MeetingDetailDTO): MockMeeting {
     decisions: detail.decisions,
     actionItems: detail.actionItems,
     highlights: [],
-    transcript: detail.transcript,
+    transcript: detail.transcript.map((item) => ({
+      id: item.id,
+      speaker: item.speaker === "Speaker 2" ? "Speaker 2" : "Speaker 1",
+      speakerName: item.speaker,
+      text: item.text,
+      timestampSec: Math.floor(item.startMs / 1000),
+      startMs: item.startMs,
+      endMs: item.endMs,
+    })),
   };
 }
 
@@ -144,7 +152,7 @@ export function PersistedMeetingLoader({
   }
 
   if (mode === "live") {
-    return <LiveRecordingWorkspace meeting={state.meeting} />;
+    return <LiveRecordingWorkspace meeting={state.meeting} isPersisted />;
   }
 
   return <PostMeetingNotes meeting={state.meeting} isPersisted />;

@@ -5,7 +5,7 @@ import type {
   MeetingActionItem,
   MeetingDecision,
   MeetingStatus,
-  TranscriptLine,
+  PersistedTranscriptItem,
 } from "@/types/meeting";
 
 export class MongoNotConfiguredError extends Error {
@@ -25,7 +25,7 @@ export interface MeetingDbDocument {
   status: MeetingStatus;
   createdAt: Date;
   updatedAt: Date;
-  transcript: TranscriptLine[];
+  transcript: PersistedTranscriptItem[];
   summary: string | null;
   decisions: MeetingDecision[];
   actionItems: MeetingActionItem[];
