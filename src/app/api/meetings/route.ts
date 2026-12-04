@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { NextResponse } from "next/server";
+import { isValidLanguageMode, type MeetingLanguageMode } from "@/lib/languages";
 import { toMeetingCardDTO } from "@/lib/meeting-serializers";
 import {
   getMeetingsCollection,
@@ -72,6 +73,7 @@ export async function POST(request: Request) {
   const payload = body as {
     title?: unknown;
     sourceMode?: unknown;
+    languageMode?: unknown;
     consentConfirmed?: unknown;
   };
 
@@ -106,6 +108,25 @@ export async function POST(request: Request) {
     );
   }
 
+  if (
+    payload.languageMode !== undefined &&
+    !isValidLanguageMode(payload.languageMode)
+  ) {
+    return NextResponse.json(
+      {
+        error:
+          "languageMode must be one of 'auto', 'hinglish', 'en', 'hi', 'ta', or 'te'.",
+      },
+      { status: 400 }
+    );
+  }
+
+  const languageMode: MeetingLanguageMode = isValidLanguageMode(
+    payload.languageMode
+  )
+    ? payload.languageMode
+    : "auto";
+
   if (payload.consentConfirmed !== true) {
     return NextResponse.json(
       {
@@ -125,6 +146,8 @@ export async function POST(request: Request) {
       _id: new ObjectId(),
       title: trimmedTitle,
       sourceMode: payload.sourceMode as AudioSourceMode,
+      languageMode,
+      detectedLanguage: null,
       consentConfirmedAt: now,
       status: "recording",
       createdAt: now,

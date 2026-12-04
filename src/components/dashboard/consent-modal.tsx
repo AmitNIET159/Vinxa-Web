@@ -26,6 +26,11 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { defaultMeetingTitle } from "@/lib/format";
+import {
+  getLanguageOption,
+  LANGUAGE_OPTIONS,
+  type MeetingLanguageMode,
+} from "@/lib/languages";
 import { saveOwnerToken } from "@/lib/owner-tokens";
 import { cn } from "@/lib/utils";
 import type { AudioSourceMode } from "@/types/meeting";
@@ -48,6 +53,7 @@ export function StartRecordingButton({
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [sourceMode, setSourceMode] = useState<AudioSourceMode>("tab_and_mic");
+  const [languageMode, setLanguageMode] = useState<MeetingLanguageMode>("auto");
   const [consentConfirmed, setConsentConfirmed] = useState(false);
   const [copiedDisclosure, setCopiedDisclosure] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -96,6 +102,7 @@ export function StartRecordingButton({
         body: JSON.stringify({
           title: effectiveTitle,
           sourceMode,
+          languageMode,
           consentConfirmed: true,
         }),
       });
@@ -117,6 +124,7 @@ export function StartRecordingButton({
       saveOwnerToken(data.id, data.ownerToken);
       setOpen(false);
       setTitle("");
+      setLanguageMode("auto");
       setConsentConfirmed(false);
       setIsSubmitting(false);
       router.push(`/meetings/${data.id}/live`);
@@ -256,6 +264,47 @@ export function StartRecordingButton({
               </div>
             </div>
 
+            <div className="space-y-2">
+              <Label
+                htmlFor="meeting-language"
+                className="text-sm font-medium text-ink"
+              >
+                Recording language
+              </Label>
+              <select
+                id="meeting-language"
+                aria-label="Recording language"
+                disabled={isSubmitting}
+                value={languageMode}
+                onChange={(e) =>
+                  setLanguageMode(e.target.value as MeetingLanguageMode)
+                }
+                className="h-11 w-full rounded-xl border border-border bg-white px-3.5 text-sm text-ink focus:border-aqua focus:outline-none disabled:opacity-60"
+              >
+                {LANGUAGE_OPTIONS.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              {(() => {
+                const selectedOption = getLanguageOption(languageMode);
+                return selectedOption.assemblyAiSupported ? (
+                  <p className="text-xs text-ink-muted">
+                    {selectedOption.description}
+                  </p>
+                ) : (
+                  <div
+                    role="status"
+                    className="flex items-start gap-2 rounded-xl border border-ink/25 bg-ivory px-3 py-2 text-xs font-medium text-ink"
+                  >
+                    <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-ink" />
+                    <span>{selectedOption.unsupportedReason}</span>
+                  </div>
+                );
+              })()}
+            </div>
+
             <div className="flex items-start gap-3 rounded-xl border border-border bg-ivory px-3.5 py-3">
               <Info className="mt-0.5 size-4 shrink-0 text-aqua" />
               <div className="text-xs leading-relaxed text-ink-muted">
@@ -325,6 +374,47 @@ export function StartRecordingButton({
                   )}
                 </button>
               </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label
+                htmlFor="meeting-language"
+                className="text-sm font-medium text-ink"
+              >
+                Recording language
+              </Label>
+              <select
+                id="meeting-language"
+                aria-label="Recording language"
+                disabled={isSubmitting}
+                value={languageMode}
+                onChange={(e) =>
+                  setLanguageMode(e.target.value as MeetingLanguageMode)
+                }
+                className="h-11 w-full rounded-xl border border-border bg-white px-3.5 text-sm text-ink focus:border-aqua focus:outline-none disabled:opacity-60"
+              >
+                {LANGUAGE_OPTIONS.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              {(() => {
+                const selectedOption = getLanguageOption(languageMode);
+                return selectedOption.assemblyAiSupported ? (
+                  <p className="text-xs text-ink-muted">
+                    {selectedOption.description}
+                  </p>
+                ) : (
+                  <div
+                    role="status"
+                    className="flex items-start gap-2 rounded-xl border border-ink/25 bg-ivory px-3 py-2 text-xs font-medium text-ink"
+                  >
+                    <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-ink" />
+                    <span>{selectedOption.unsupportedReason}</span>
+                  </div>
+                );
+              })()}
             </div>
 
             {errorMessage && (

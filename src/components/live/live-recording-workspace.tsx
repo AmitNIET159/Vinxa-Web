@@ -42,6 +42,11 @@ import {
   formatSourceModeLabel,
 } from "@/lib/format";
 import {
+  formatDetectedLanguageLabel,
+  getLanguageOption,
+  type MeetingLanguageMode,
+} from "@/lib/languages";
+import {
   associateHighlightsWithTranscript,
   findTranscriptLineForTimestamp,
 } from "@/lib/meeting-view-model";
@@ -128,6 +133,9 @@ export function LiveRecordingWorkspace({
       : meeting.sourceMode;
   const activeTitle =
     customTitle && customTitle.length > 0 ? customTitle : meeting.title;
+  const [activeLanguageMode, setActiveLanguageMode] =
+    useState<MeetingLanguageMode>(meeting.languageMode ?? "auto");
+  const activeLanguageOption = getLanguageOption(activeLanguageMode);
 
   const {
     status: captureStatus,
@@ -173,6 +181,7 @@ export function LiveRecordingWorkspace({
     connectionState,
     error: transcriptionError,
     noTranscriptWarning,
+    detectedLanguage,
     partialText,
     partialSpeaker,
     partialStartMs,
@@ -187,10 +196,40 @@ export function LiveRecordingWorkspace({
     audioContext,
     audioSourceNode,
     initialTranscript: initialPersistedTranscript,
+    languageMode: activeLanguageMode,
     onPcmChunk: isDevComparisonEnabled
       ? gnaniComparison.pushPcmChunk
       : undefined,
   });
+
+  const effectiveDetectedLanguage =
+    detectedLanguage ?? meeting.detectedLanguage ?? null;
+  const detectedLanguageDisplay = formatDetectedLanguageLabel(
+    effectiveDetectedLanguage
+  );
+
+  const handleSwitchSupportedLanguage = useCallback(
+    async (nextMode: MeetingLanguageMode) => {
+      setActiveLanguageMode(nextMode);
+      const ownerToken = getOwnerToken(meeting.id)?.trim() ?? "";
+      if (!isPersisted || !ownerToken) return;
+      try {
+        await fetch(`/api/meetings/${meeting.id}`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            ownerToken,
+            languageMode: nextMode,
+          }),
+        });
+      } catch {
+        // Live session already switched to user-selected mode.
+      }
+    },
+    [isPersisted, meeting.id]
+  );
 
   const isRecording = captureStatus === "recording";
   const isRequesting = captureStatus === "requesting";
@@ -566,6 +605,10 @@ export function LiveRecordingWorkspace({
           ownerToken,
           transcript: safePayload,
           highlights: reconciledHighlights,
+          languageMode: activeLanguageMode,
+          ...(effectiveDetectedLanguage
+            ? { detectedLanguage: effectiveDetectedLanguage }
+            : {}),
           status: "processing",
         }),
       });
@@ -881,36 +924,63 @@ export function LiveRecordingWorkspace({
           </div>
         )}
 
-        {isPersisted && transcriptionError && isRecording && (
-          <div
-            role="alert"
-            className="flex flex-wrap items-center justify-between gap-4 rounded-[16px] border border-ink/25 bg-white px-5 py-4 shadow-[0_1px_3px_rgba(16,42,44,0.06)]"
-          >
-            <div className="flex items-start gap-3">
-              {transcriptionError.kind === "network_offline" ? (
-                <WifiOff className="mt-0.5 size-4 shrink-0 text-ink" />
-              ) : (
-                <AlertTriangle className="mt-0.5 size-4 shrink-0 text-ink" />
-              )}
-              <div className="space-y-0.5">
-                <div className="text-sm font-semibold text-ink">
-                  {transcriptionError.title}
-                </div>
-                <p className="text-xs leading-relaxed text-ink-muted">
-                  {transcriptionError.message}
-                </p>
-              </div>
-            </div>
-            <Button
-              type="button"
-              onClick={reconnectTranscription}
-              className="h-9 rounded-xl bg-ink px-4 text-xs font-semibold text-ivory hover:bg-ink/90"
+        {isPersisted &&
+          (!activeLanguageOption.assemblyAiSupported ||
+            (transcriptionError && isRecording)) && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-4 rounded-[16px] border border-ink/25 bg-white px-5 py-4 shadow-[0_1px_3px_rgba(16,42,44,0.06)]"
             >
-              <RotateCcw className="size-3.5" />
-              <span>Reconnect</span>
-            </Button>
-          </div>
-        )}
+              <div className="flex items-start gap-3">
+                {transcriptionError?.kind === "network_offline" ? (
+                  <WifiOff className="mt-0.5 size-4 shrink-0 text-ink" />
+                ) : (
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0 text-ink" />
+                )}
+                <div className="space-y-0.5">
+                  <div className="text-sm font-semibold text-ink">
+                    {!activeLanguageOption.assemblyAiSupported
+                      ? `${activeLanguageOption.label} is not supported for live transcription`
+                      : transcriptionError?.title}
+                  </div>
+                  <p className="text-xs leading-relaxed text-ink-muted">
+                    {!activeLanguageOption.assemblyAiSupported
+                      ? activeLanguageOption.unsupportedReason
+                      : transcriptionError?.message}
+                  </p>
+                </div>
+              </div>
+              {!activeLanguageOption.assemblyAiSupported ||
+              transcriptionError?.kind === "unsupported_language" ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => void handleSwitchSupportedLanguage("hinglish")}
+                    className="h-9 rounded-xl border-border bg-white px-3 text-xs font-semibold text-ink hover:bg-ivory"
+                  >
+                    Switch to Hinglish
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => void handleSwitchSupportedLanguage("auto")}
+                    className="h-9 rounded-xl bg-ink px-4 text-xs font-semibold text-ivory hover:bg-ink/90"
+                  >
+                    Switch to Auto-detect
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  type="button"
+                  onClick={reconnectTranscription}
+                  className="h-9 rounded-xl bg-ink px-4 text-xs font-semibold text-ivory hover:bg-ink/90"
+                >
+                  <RotateCcw className="size-3.5" />
+                  <span>Reconnect</span>
+                </Button>
+              )}
+            </div>
+          )}
 
         {isPersisted &&
           noTranscriptWarning &&
@@ -1007,6 +1077,18 @@ export function LiveRecordingWorkspace({
             )}
             {formatSourceModeLabel(activeSourceMode)}
           </Badge>
+
+          {isPersisted && (
+            <Badge className="rounded-full border border-border bg-white px-2.5 py-0.5 text-xs font-medium text-ink">
+              Language: {activeLanguageOption.label}
+            </Badge>
+          )}
+
+          {isPersisted && detectedLanguageDisplay && (
+            <Badge className="rounded-full border border-aqua/45 bg-aqua/12 px-2.5 py-0.5 text-xs font-medium text-ink">
+              Detected: {detectedLanguageDisplay}
+            </Badge>
+          )}
 
           {isPersisted && isRecording && (
             <Badge

@@ -1,5 +1,6 @@
 import * as dns from "node:dns";
 import { MongoClient, type Collection, type ObjectId } from "mongodb";
+import type { MeetingLanguageMode } from "@/lib/languages";
 import type {
   AudioSourceMode,
   MeetingStatus,
@@ -22,6 +23,8 @@ export interface MeetingDbDocument {
   _id: ObjectId;
   title: string;
   sourceMode: AudioSourceMode;
+  languageMode?: MeetingLanguageMode;
+  detectedLanguage?: string | null;
   consentConfirmedAt: Date;
   status: MeetingStatus;
   createdAt: Date;

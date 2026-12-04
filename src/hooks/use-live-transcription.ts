@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CaptureStatus } from "@/hooks/use-audio-capture";
+import { getLanguageOption, type MeetingLanguageMode } from "@/lib/languages";
 import {
   normalizeDiarizedSpeakerLabel,
   resolveTurnSpeakerFromAssemblyAi,
@@ -20,6 +21,7 @@ export type TranscriptionErrorKind =
   | "missing_api_key"
   | "token_failed"
   | "unsupported_audioworklet"
+  | "unsupported_language"
   | "websocket_error"
   | "network_offline"
   | "session_terminated";
@@ -36,6 +38,7 @@ interface UseLiveTranscriptionOptions {
   audioContext: AudioContext | null;
   audioSourceNode: AudioNode | null;
   initialTranscript?: PersistedTranscriptItem[];
+  languageMode?: MeetingLanguageMode;
   onPcmChunk?: (chunk: ArrayBuffer) => void;
 }
 
@@ -43,6 +46,7 @@ interface UseLiveTranscriptionResult {
   connectionState: TranscriptionConnectionState;
   error: TranscriptionErrorState | null;
   noTranscriptWarning: boolean;
+  detectedLanguage: string | null;
   partialText: string;
   partialSpeaker: string | null;
   partialStartMs: number | null;
@@ -70,8 +74,10 @@ interface AssemblyAiMessage {
   transcript?: string;
   speaker_label?: string;
   speaker_confidence?: number;
+  language_code?: string;
   words?: AssemblyAiWord[];
   error?: string;
+  error_code?: number;
 }
 
 const ASSEMBLYAI_WS_URL = "wss://streaming.assemblyai.com/v3/ws";
@@ -130,12 +136,14 @@ export function useLiveTranscription({
   audioContext,
   audioSourceNode,
   initialTranscript = [],
+  languageMode = "auto",
   onPcmChunk,
 }: UseLiveTranscriptionOptions): UseLiveTranscriptionResult {
   const [connectionState, setConnectionState] =
     useState<TranscriptionConnectionState>("idle");
   const [error, setError] = useState<TranscriptionErrorState | null>(null);
   const [noTranscriptWarning, setNoTranscriptWarning] = useState(false);
+  const [detectedLanguage, setDetectedLanguage] = useState<string | null>(null);
   const [partialText, setPartialText] = useState("");
   const [partialSpeaker, setPartialSpeaker] = useState<string | null>(null);
   const [partialStartMs, setPartialStartMs] = useState<number | null>(null);
@@ -352,6 +360,7 @@ export function useLiveTranscription({
     }
 
     let cancelled = false;
+    let receivedTerminalProtocolError = false;
     isFinalizingRef.current = false;
 
     const startSession = async () => {
@@ -359,6 +368,20 @@ export function useLiveTranscription({
       setConnectionState(
         reconnectAttemptsRef.current > 0 ? "reconnecting" : "connecting"
       );
+
+      // Fail honestly and explicitly when a chosen language is not supported by AssemblyAI v3 streaming.
+      const languageOption = getLanguageOption(languageMode);
+      if (!languageOption.assemblyAiSupported) {
+        setConnectionState("error");
+        setError({
+          kind: "unsupported_language",
+          title: `${languageOption.label} is not supported for live transcription`,
+          message:
+            languageOption.unsupportedReason ??
+            "Select Auto-detect, Hindi + English (Hinglish), English, or Hindi to start live transcription.",
+        });
+        return;
+      }
 
       // Verify AudioWorklet support before fetching a temporary token.
       if (
@@ -438,7 +461,7 @@ export function useLiveTranscription({
 
       if (cancelled) return;
 
-      // 3. Open AssemblyAI Streaming v3 WebSocket with speaker diarization enabled.
+      // 3. Open AssemblyAI Streaming v3 WebSocket with speaker diarization and official language config.
       const wsParams = new URLSearchParams({
         token: tempToken,
         speech_model: SPEECH_MODEL,
@@ -446,7 +469,11 @@ export function useLiveTranscription({
         format_turns: "true",
         speaker_labels: "true",
         max_speakers: "4",
+        language_detection: "true",
       });
+      for (const code of languageOption.assemblyAiLanguageCodes) {
+        wsParams.append("language_codes", code);
+      }
 
       const wsUrl = `${ASSEMBLYAI_WS_URL}?${wsParams.toString()}`;
       let ws: WebSocket;
@@ -576,6 +603,13 @@ export function useLiveTranscription({
           const elapsedMs = Date.now() - sessionStartTimeRef.current;
           const { startMs, endMs } = extractWordTiming(msg.words, elapsedMs);
 
+          if (
+            typeof msg.language_code === "string" &&
+            msg.language_code.trim().length > 0
+          ) {
+            setDetectedLanguage(msg.language_code.trim().toLowerCase());
+          }
+
           if (!msg.end_of_turn) {
             setPartialText(rawTranscript);
             setPartialStartMs(rawTranscript.length > 0 ? startMs : null);
@@ -661,14 +695,23 @@ export function useLiveTranscription({
         }
 
         if (msg.type === "Error" || typeof msg.error === "string") {
+          const messageText =
+            typeof msg.error === "string" && msg.error.trim().length > 0
+              ? msg.error
+              : "AssemblyAI reported a streaming error.";
+          const isLanguageError =
+            msg.error_code === 3006 &&
+            messageText.toLowerCase().includes("language_codes");
+          receivedTerminalProtocolError = true;
           setConnectionState("error");
           setError({
-            kind: "websocket_error",
-            title: "AssemblyAI streaming error",
-            message:
-              typeof msg.error === "string" && msg.error.trim().length > 0
-                ? msg.error
-                : "AssemblyAI reported a streaming error.",
+            kind: isLanguageError
+              ? "unsupported_language"
+              : "websocket_error",
+            title: isLanguageError
+              ? "Unsupported transcription language configuration"
+              : "AssemblyAI streaming error",
+            message: messageText,
           });
         }
       };
@@ -688,6 +731,10 @@ export function useLiveTranscription({
 
         teardownAudioNodes();
         wsRef.current = null;
+
+        if (receivedTerminalProtocolError) {
+          return;
+        }
 
         const cleanNormalClose = closeEvent.code === 1000;
         if (cleanNormalClose) {
@@ -735,6 +782,7 @@ export function useLiveTranscription({
     closeSocket,
     connectGeneration,
     enabled,
+    languageMode,
     teardownAudioNodes,
   ]);
 
@@ -742,6 +790,7 @@ export function useLiveTranscription({
     connectionState,
     error,
     noTranscriptWarning,
+    detectedLanguage,
     partialText,
     partialSpeaker,
     partialStartMs,

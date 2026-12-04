@@ -1,5 +1,6 @@
 import { ObjectId } from "mongodb";
 import { NextResponse, type NextRequest } from "next/server";
+import { isValidLanguageMode, type MeetingLanguageMode } from "@/lib/languages";
 import { toMeetingDetailDTO } from "@/lib/meeting-serializers";
 import { associateHighlightsWithTranscript } from "@/lib/meeting-view-model";
 import {
@@ -289,6 +290,8 @@ export async function PATCH(
     transcript?: unknown;
     highlights?: unknown;
     speakerMappings?: unknown;
+    languageMode?: unknown;
+    detectedLanguage?: unknown;
     status?: unknown;
   };
 
@@ -307,6 +310,8 @@ export async function PATCH(
     transcript?: PersistedTranscriptItem[];
     highlights?: PersistedHighlightItem[];
     speakerMappings?: Record<string, string>;
+    languageMode?: MeetingLanguageMode;
+    detectedLanguage?: string | null;
     status?: MeetingStatus;
   } = {
     updatedAt: new Date(),
@@ -352,6 +357,38 @@ export async function PATCH(
     hasMutatedField = true;
   }
 
+  if (payload.languageMode !== undefined) {
+    if (!isValidLanguageMode(payload.languageMode)) {
+      return NextResponse.json(
+        {
+          error:
+            "languageMode must be 'auto', 'hinglish', 'en', 'hi', 'ta', or 'te'.",
+        },
+        { status: 400 }
+      );
+    }
+    updateFields.languageMode = payload.languageMode;
+    hasMutatedField = true;
+  }
+
+  if (payload.detectedLanguage !== undefined) {
+    if (payload.detectedLanguage === null) {
+      updateFields.detectedLanguage = null;
+    } else if (
+      typeof payload.detectedLanguage === "string" &&
+      payload.detectedLanguage.trim().length <= 20
+    ) {
+      updateFields.detectedLanguage =
+        payload.detectedLanguage.trim().toLowerCase() || null;
+    } else {
+      return NextResponse.json(
+        { error: "detectedLanguage must be null or a short ISO language code." },
+        { status: 400 }
+      );
+    }
+    hasMutatedField = true;
+  }
+
   if (payload.status !== undefined) {
     if (
       typeof payload.status !== "string" ||
@@ -373,7 +410,7 @@ export async function PATCH(
     return NextResponse.json(
       {
         error:
-          "Provide transcript, highlights, speakerMappings, or status to update.",
+          "Provide transcript, highlights, speakerMappings, languageMode, detectedLanguage, or status to update.",
       },
       { status: 400 }
     );

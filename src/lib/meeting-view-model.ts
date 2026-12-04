@@ -219,6 +219,8 @@ export function detailToViewModel(detail: MeetingDetailDTO): MockMeeting {
     dateLabel: formatMeetingDate(detail.createdAt),
     durationSec: computeDurationSecFromTranscript(transcript),
     sourceMode: detail.sourceMode,
+    languageMode: detail.languageMode ?? "auto",
+    detectedLanguage: detail.detectedLanguage ?? null,
     status: detail.status,
     speakers: mapped.speakers,
     speakerMappings: mapped.speakerMappings,

@@ -1,3 +1,5 @@
+import type { MeetingLanguageMode } from "@/lib/languages";
+
 export type AudioSourceMode = "tab_and_mic" | "mic_only";
 
 export type MeetingStatus = "recording" | "processing" | "ready" | "completed";
@@ -89,6 +91,8 @@ export interface MockMeeting {
   dateLabel: string;
   durationSec: number;
   sourceMode: AudioSourceMode;
+  languageMode?: MeetingLanguageMode;
+  detectedLanguage?: string | null;
   status: MeetingStatus;
   speakers: Array<{ label: string; displayName: string }>;
   speakerMappings?: Record<string, string>;
@@ -115,6 +119,8 @@ export interface MeetingCardDTO {
   id: string;
   title: string;
   sourceMode: AudioSourceMode;
+  languageMode?: MeetingLanguageMode;
+  detectedLanguage?: string | null;
   status: MeetingStatus;
   consentConfirmedAt: string;
   createdAt: string;
@@ -131,6 +137,8 @@ export interface MeetingDetailDTO {
   id: string;
   title: string;
   sourceMode: AudioSourceMode;
+  languageMode?: MeetingLanguageMode;
+  detectedLanguage?: string | null;
   status: MeetingStatus;
   consentConfirmedAt: string;
   createdAt: string;

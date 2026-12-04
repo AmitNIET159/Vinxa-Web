@@ -26,6 +26,10 @@ import {
   formatSourceModeLabel,
 } from "@/lib/format";
 import {
+  formatDetectedLanguageLabel,
+  formatLanguageModeLabel,
+} from "@/lib/languages";
+import {
   DIARIZED_SPEAKER_LABELS,
   getSpeakerBadgeTone,
   OVERLAPPING_SPEECH_NOTICE,
@@ -244,6 +248,19 @@ export function NotesDocumentView({
               {formatSourceModeLabel(meeting.sourceMode)}
             </Badge>
           )}
+          {!readOnly && "languageMode" in meeting && meeting.languageMode && (
+            <Badge className="rounded-full border border-border bg-white px-2.5 py-0.5 font-medium text-ink">
+              Language: {formatLanguageModeLabel(meeting.languageMode)}
+            </Badge>
+          )}
+          {!readOnly &&
+            "detectedLanguage" in meeting &&
+            formatDetectedLanguageLabel(meeting.detectedLanguage) && (
+              <Badge className="rounded-full border border-aqua/40 bg-aqua/10 px-2.5 py-0.5 font-medium text-ink">
+                Detected:{" "}
+                {formatDetectedLanguageLabel(meeting.detectedLanguage)}
+              </Badge>
+            )}
           {meeting.durationSec > 0 && (
             <>
               <span className="inline-flex items-center gap-1 font-mono text-ink-muted">
