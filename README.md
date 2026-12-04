@@ -2,7 +2,7 @@
 
 > **Zero-bot, browser-native meeting intelligence:** Capture call tab audio and microphone input with explicit participant consent, stream live diarized transcripts (English, Hindi, Hinglish, and auto-detect), bookmark key moments mid-call, and synthesize grounded decisions and action items with Google Gemini.
 
-**Live Deployments:** [Render Deployment](https://vinxa-web.onrender.com) · **Repository:** [AmitNIET159/Vinxa-Web](https://github.com/AmitNIET159/Vinxa-Web)
+**Live Deployments:** [Vercel Deployment](https://vinxaweb.vercel.app/) · [Render Deployment](https://vinxa-web.onrender.com) · **Repository:** [AmitNIET159/Vinxa-Web](https://github.com/AmitNIET159/Vinxa-Web)
 
 ---
 
