@@ -1,26 +1,116 @@
 @import "tailwindcss";
-
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --font-heading: var(--font-sans);
+
+  --color-ivory: #F7F6F1;
+  --color-ink: #102A2C;
+  --color-ink-muted: #4D6466;
+  --color-aqua: #12C8D4;
+  --color-lime: #C8F25A;
+  --color-coral: #FF5C5C;
+
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+
+  --radius-sm: 0.5rem;
+  --radius-md: 0.75rem;
+  --radius-lg: 1rem;
+  --radius-xl: 1rem;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+:root {
+  --background: #F7F6F1;
+  --foreground: #102A2C;
+  --card: #FFFFFF;
+  --card-foreground: #102A2C;
+  --popover: #FFFFFF;
+  --popover-foreground: #102A2C;
+  --primary: #102A2C;
+  --primary-foreground: #F7F6F1;
+  --secondary: #EFECE3;
+  --secondary-foreground: #102A2C;
+  --muted: #EFECE3;
+  --muted-foreground: #4D6466;
+  --accent: #EFECE3;
+  --accent-foreground: #102A2C;
+  --destructive: #B91C1C;
+  --border: #DCD9CE;
+  --input: #DCD9CE;
+  --ring: #12C8D4;
+  --radius: 1rem;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground font-sans;
+  }
+  html {
+    @apply font-sans;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+@keyframes transcriptSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes highlightRing {
+  0% {
+    box-shadow: 0 0 0 0 rgba(200, 242, 90, 0.7);
+  }
+  100% {
+    box-shadow: 0 0 0 12px rgba(200, 242, 90, 0);
+  }
+}
+
+@keyframes recDotPulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.animate-transcript-in {
+  animation: transcriptSlideIn 180ms ease-out forwards;
+}
+
+.animate-highlight-ring {
+  animation: highlightRing 750ms ease-out 1;
+}
+
+.animate-rec-dot {
+  animation: recDotPulse 1.4s ease-in-out infinite;
 }
