@@ -25,13 +25,13 @@ import {
   formatSourceModeLabel,
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { MockMeeting } from "@/types/meeting";
+import type { MockMeeting, SharedMeetingDTO } from "@/types/meeting";
 import type { NotesGenerationState } from "@/components/notes/post-meeting-notes";
 
 type TranscriptFilter = "all" | "Speaker 1" | "Speaker 2" | "highlighted";
 
 interface NotesDocumentViewProps {
-  meeting: MockMeeting;
+  meeting: MockMeeting | SharedMeetingDTO;
   readOnly?: boolean;
   notesGeneration?: NotesGenerationState;
   onRetryFinalize?: () => void;
@@ -145,14 +145,16 @@ export function NotesDocumentView({
       {/* Meeting Editorial Metadata Header */}
       <section className="border-b border-border pb-7">
         <div className="flex flex-wrap items-center gap-2.5 text-xs">
-          <Badge className="rounded-full border border-border bg-white px-2.5 py-0.5 font-medium text-ink">
-            {meeting.sourceMode === "tab_and_mic" ? (
-              <MonitorSpeaker className="mr-1 size-3 text-aqua" />
-            ) : (
-              <Mic className="mr-1 size-3 text-ink" />
-            )}
-            {formatSourceModeLabel(meeting.sourceMode)}
-          </Badge>
+          {!readOnly && "sourceMode" in meeting && (
+            <Badge className="rounded-full border border-border bg-white px-2.5 py-0.5 font-medium text-ink">
+              {meeting.sourceMode === "tab_and_mic" ? (
+                <MonitorSpeaker className="mr-1 size-3 text-aqua" />
+              ) : (
+                <Mic className="mr-1 size-3 text-ink" />
+              )}
+              {formatSourceModeLabel(meeting.sourceMode)}
+            </Badge>
+          )}
           {meeting.durationSec > 0 && (
             <>
               <span className="inline-flex items-center gap-1 font-mono text-ink-muted">
@@ -252,10 +254,10 @@ export function NotesDocumentView({
                 </div>
               ) : (
                 <div className="rounded-xl border border-dashed border-border bg-ivory px-4 py-4 text-sm text-ink-muted">
-                  {meeting.status === "processing" ||
+                  {("status" in meeting && meeting.status === "processing") ||
                   meeting.transcript.length > 0
                     ? "Transcript saved. Generating meeting notes is pending."
-                    : "No transcript or summary recorded yet. Open Live View to capture audio and transcribe."}
+                    : "No transcript or summary recorded yet."}
                 </div>
               )}
 
@@ -397,11 +399,14 @@ export function NotesDocumentView({
                           <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-ivory px-2.5 py-0.5 font-medium text-ink">
                             <User className="size-3 text-ink-muted" />
                             <span>{item.owner}</span>
-                            {item.speaker && (
-                              <span className="text-ink-muted">
-                                ({item.speaker})
-                              </span>
-                            )}
+                            {!readOnly &&
+                              "speaker" in item &&
+                              typeof item.speaker === "string" &&
+                              item.speaker.length > 0 && (
+                                <span className="text-ink-muted">
+                                  ({item.speaker})
+                                </span>
+                              )}
                           </span>
                         </div>
                       </div>
@@ -427,47 +432,49 @@ export function NotesDocumentView({
           </Card>
 
           {/* Highlighted Moments */}
-          <Card className="rounded-[16px] border border-border bg-white py-5 shadow-[0_1px_3px_rgba(16,42,44,0.05)]">
-            <CardHeader className="flex flex-row items-center justify-between px-6 pb-3">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-lime text-ink">
-                  <Bookmark className="size-3.5" />
-                </span>
-                <CardTitle className="text-lg font-semibold text-ink">
-                  Highlighted Moments
-                </CardTitle>
-              </div>
-              <span className="font-mono text-xs text-ink-muted">
-                {meeting.highlights.length}
-              </span>
-            </CardHeader>
-            <CardContent className="space-y-3 px-6">
-              {meeting.highlights.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-border bg-ivory px-4 py-4 text-sm text-ink-muted">
-                  No highlighted moments saved for this session.
+          {(!readOnly || meeting.highlights.length > 0) && (
+            <Card className="rounded-[16px] border border-border bg-white py-5 shadow-[0_1px_3px_rgba(16,42,44,0.05)]">
+              <CardHeader className="flex flex-row items-center justify-between px-6 pb-3">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-lime text-ink">
+                    <Bookmark className="size-3.5" />
+                  </span>
+                  <CardTitle className="text-lg font-semibold text-ink">
+                    Highlighted Moments
+                  </CardTitle>
                 </div>
-              ) : (
-                meeting.highlights.map((hl) => (
-                  <div
-                    key={hl.id}
-                    className="rounded-xl border border-ink/15 bg-lime/25 px-4 py-3"
-                  >
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-ink">
-                        {hl.speaker}
-                      </span>
-                      <span className="font-mono text-ink-muted">
-                        @ {formatShortTimestamp(hl.timestampSec)}
-                      </span>
-                    </div>
-                    <p className="mt-1.5 text-sm leading-relaxed text-ink">
-                      &ldquo;{hl.text}&rdquo;
-                    </p>
+                <span className="font-mono text-xs text-ink-muted">
+                  {meeting.highlights.length}
+                </span>
+              </CardHeader>
+              <CardContent className="space-y-3 px-6">
+                {meeting.highlights.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-border bg-ivory px-4 py-4 text-sm text-ink-muted">
+                    No highlighted moments saved for this session.
                   </div>
-                ))
-              )}
-            </CardContent>
-          </Card>
+                ) : (
+                  meeting.highlights.map((hl) => (
+                    <div
+                      key={hl.id}
+                      className="rounded-xl border border-ink/15 bg-lime/25 px-4 py-3"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-ink">
+                          {hl.speaker}
+                        </span>
+                        <span className="font-mono text-ink-muted">
+                          @ {formatShortTimestamp(hl.timestampSec)}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-sm leading-relaxed text-ink">
+                        &ldquo;{hl.text}&rdquo;
+                      </p>
+                    </div>
+                  ))
+                )}
+              </CardContent>
+            </Card>
+          )}
         </div>
 
         {/* Right (~40%): Full Interactive Transcript */}

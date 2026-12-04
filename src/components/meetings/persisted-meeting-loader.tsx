@@ -10,13 +10,9 @@ import {
 } from "@/components/notes/post-meeting-notes";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { formatMeetingDate } from "@/lib/format";
+import { detailToViewModel } from "@/lib/meeting-view-model";
 import { getOwnerToken } from "@/lib/owner-tokens";
-import type {
-  MeetingDetailDTO,
-  MockMeeting,
-  PersistedTranscriptItem,
-} from "@/types/meeting";
+import type { MeetingDetailDTO, MockMeeting } from "@/types/meeting";
 
 interface PersistedMeetingLoaderProps {
   meetingId: string;
@@ -27,89 +23,6 @@ type LoaderState =
   | { kind: "loading" }
   | { kind: "ready"; meeting: MockMeeting }
   | { kind: "error"; status: number; message: string };
-
-function findTranscriptLineForTimestamp(
-  transcript: PersistedTranscriptItem[],
-  timestampMs: number
-): PersistedTranscriptItem | undefined {
-  if (transcript.length === 0 || !Number.isFinite(timestampMs)) {
-    return undefined;
-  }
-
-  const exactMatch = transcript.find((line) => line.startMs === timestampMs);
-  if (exactMatch) return exactMatch;
-
-  const rangeMatch = transcript.find(
-    (line) => timestampMs >= line.startMs && timestampMs <= line.endMs
-  );
-  if (rangeMatch) return rangeMatch;
-
-  let closest = transcript[0];
-  let bestDistance = Math.abs(closest.startMs - timestampMs);
-  for (let i = 1; i < transcript.length; i++) {
-    const distance = Math.abs(transcript[i].startMs - timestampMs);
-    if (distance < bestDistance) {
-      closest = transcript[i];
-      bestDistance = distance;
-    }
-  }
-  return closest;
-}
-
-function detailToViewModel(detail: MeetingDetailDTO): MockMeeting {
-  const transcript = detail.transcript ?? [];
-  return {
-    id: detail.id,
-    shareToken: detail.shareToken ?? undefined,
-    isShared: detail.isShared,
-    title: detail.title,
-    dateLabel: formatMeetingDate(detail.createdAt),
-    durationSec: 0,
-    sourceMode: detail.sourceMode,
-    status: detail.status,
-    speakers: [],
-    summary: detail.summary ?? "",
-    takeaways: detail.keyTakeaways ?? [],
-    decisions: (detail.decisions ?? []).map((decision) => {
-      const matched = findTranscriptLineForTimestamp(
-        transcript,
-        decision.timestampMs
-      );
-      return {
-        id: decision.id,
-        text: decision.text,
-        timestampSec: Math.floor(decision.timestampMs / 1000),
-        timestampMs: decision.timestampMs,
-        transcriptId: matched?.id,
-      };
-    }),
-    actionItems: (detail.actionItems ?? []).map((item) => {
-      const matched = findTranscriptLineForTimestamp(
-        transcript,
-        item.timestampMs
-      );
-      return {
-        id: item.id,
-        task: item.task,
-        owner: item.owner,
-        completed: item.completed,
-        timestampSec: Math.floor(item.timestampMs / 1000),
-        timestampMs: item.timestampMs,
-        transcriptId: matched?.id,
-      };
-    }),
-    highlights: [],
-    transcript: transcript.map((item) => ({
-      id: item.id,
-      speaker: item.speaker === "Speaker 2" ? "Speaker 2" : "Speaker 1",
-      speakerName: item.speaker,
-      text: item.text,
-      timestampSec: Math.floor(item.startMs / 1000),
-      startMs: item.startMs,
-      endMs: item.endMs,
-    })),
-  };
-}
 
 export function PersistedMeetingLoader({
   meetingId,
@@ -246,6 +159,23 @@ export function PersistedMeetingLoader({
     void loadMeeting();
   }, [loadMeeting]);
 
+  const handleShareStateChange = useCallback(
+    (isShared: boolean, shareToken: string | null) => {
+      setState((prev) => {
+        if (prev.kind !== "ready") return prev;
+        return {
+          kind: "ready",
+          meeting: {
+            ...prev.meeting,
+            isShared,
+            shareToken: shareToken ?? undefined,
+          },
+        };
+      });
+    },
+    []
+  );
+
   if (state.kind === "loading") {
     return (
       <div className="min-h-screen bg-ivory" aria-busy="true">
@@ -315,6 +245,7 @@ export function PersistedMeetingLoader({
       isPersisted
       notesGeneration={notesGeneration}
       onRetryFinalize={() => void finalizeNotes()}
+      onShareStateChange={handleShareStateChange}
     />
   );
 }

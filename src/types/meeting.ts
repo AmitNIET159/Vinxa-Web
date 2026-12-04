@@ -128,3 +128,24 @@ export interface MeetingDetailDTO {
   isShared: boolean;
   shareToken: string | null;
 }
+
+export interface SharedMeetingDTO {
+  title: string;
+  dateLabel: string;
+  durationSec: number;
+  speakers: Array<{ label: "Speaker 1" | "Speaker 2"; displayName: string }>;
+  summary: string;
+  takeaways: string[];
+  decisions: MeetingDecision[];
+  actionItems: Array<{
+    id: string;
+    task: string;
+    owner: string;
+    completed: boolean;
+    timestampSec: number;
+    timestampMs?: number;
+    transcriptId?: string;
+  }>;
+  highlights: MeetingHighlight[];
+  transcript: TranscriptLine[];
+}

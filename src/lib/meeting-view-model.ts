@@ -1,0 +1,181 @@
+import { formatMeetingDate } from "@/lib/format";
+import type {
+  MeetingDetailDTO,
+  MockMeeting,
+  PersistedActionItem,
+  PersistedDecisionItem,
+  PersistedTranscriptItem,
+  SharedMeetingDTO,
+} from "@/types/meeting";
+
+export function findTranscriptLineForTimestamp(
+  transcript: PersistedTranscriptItem[],
+  timestampMs: number
+): PersistedTranscriptItem | undefined {
+  if (transcript.length === 0 || !Number.isFinite(timestampMs)) {
+    return undefined;
+  }
+
+  const exactMatch = transcript.find((line) => line.startMs === timestampMs);
+  if (exactMatch) return exactMatch;
+
+  const rangeMatch = transcript.find(
+    (line) => timestampMs >= line.startMs && timestampMs <= line.endMs
+  );
+  if (rangeMatch) return rangeMatch;
+
+  let closest = transcript[0];
+  let bestDistance = Math.abs(closest.startMs - timestampMs);
+  for (let i = 1; i < transcript.length; i++) {
+    const distance = Math.abs(transcript[i].startMs - timestampMs);
+    if (distance < bestDistance) {
+      closest = transcript[i];
+      bestDistance = distance;
+    }
+  }
+  return closest;
+}
+
+export function computeDurationSecFromTranscript(
+  transcript: PersistedTranscriptItem[]
+): number {
+  if (!transcript || transcript.length === 0) return 0;
+  let maxMs = 0;
+  for (const item of transcript) {
+    if (
+      typeof item.endMs === "number" &&
+      Number.isFinite(item.endMs) &&
+      item.endMs > maxMs
+    ) {
+      maxMs = item.endMs;
+    } else if (
+      typeof item.startMs === "number" &&
+      Number.isFinite(item.startMs) &&
+      item.startMs > maxMs
+    ) {
+      maxMs = item.startMs;
+    }
+  }
+  return maxMs > 0 ? Math.floor(maxMs / 1000) : 0;
+}
+
+export function mapPersistedSections(
+  transcript: PersistedTranscriptItem[],
+  decisions: PersistedDecisionItem[],
+  actionItems: PersistedActionItem[]
+) {
+  return {
+    decisions: decisions.map((decision) => {
+      const matched = findTranscriptLineForTimestamp(
+        transcript,
+        decision.timestampMs
+      );
+      return {
+        id: decision.id,
+        text: decision.text,
+        timestampSec: Math.floor(decision.timestampMs / 1000),
+        timestampMs: decision.timestampMs,
+        transcriptId: matched?.id,
+      };
+    }),
+    actionItems: actionItems.map((item) => {
+      const matched = findTranscriptLineForTimestamp(
+        transcript,
+        item.timestampMs
+      );
+      return {
+        id: item.id,
+        task: item.task,
+        owner: item.owner,
+        completed: item.completed,
+        timestampSec: Math.floor(item.timestampMs / 1000),
+        timestampMs: item.timestampMs,
+        transcriptId: matched?.id,
+      };
+    }),
+    transcript: transcript.map((item) => ({
+      id: item.id,
+      speaker: (item.speaker === "Speaker 2"
+        ? "Speaker 2"
+        : "Speaker 1") as "Speaker 1" | "Speaker 2",
+      speakerName: item.speaker,
+      text: item.text,
+      timestampSec: Math.floor(item.startMs / 1000),
+      startMs: item.startMs,
+      endMs: item.endMs,
+    })),
+  };
+}
+
+export function detailToViewModel(detail: MeetingDetailDTO): MockMeeting {
+  const transcript = detail.transcript ?? [];
+  const mapped = mapPersistedSections(
+    transcript,
+    detail.decisions ?? [],
+    detail.actionItems ?? []
+  );
+
+  return {
+    id: detail.id,
+    shareToken: detail.shareToken ?? undefined,
+    isShared: detail.isShared,
+    title: detail.title,
+    dateLabel: formatMeetingDate(detail.createdAt),
+    durationSec: computeDurationSecFromTranscript(transcript),
+    sourceMode: detail.sourceMode,
+    status: detail.status,
+    speakers: [],
+    summary: detail.summary ?? "",
+    takeaways: detail.keyTakeaways ?? [],
+    decisions: mapped.decisions,
+    actionItems: mapped.actionItems,
+    highlights: [],
+    transcript: mapped.transcript,
+  };
+}
+
+export function mockToSharedMeetingDTO(mock: MockMeeting): SharedMeetingDTO {
+  return {
+    title: mock.title,
+    dateLabel: mock.dateLabel,
+    durationSec: mock.durationSec,
+    speakers: mock.speakers.map((s) => ({
+      label: s.label,
+      displayName: s.displayName,
+    })),
+    summary: mock.summary,
+    takeaways: [...mock.takeaways],
+    decisions: mock.decisions.map((d) => ({
+      id: d.id,
+      text: d.text,
+      timestampSec: d.timestampSec,
+      timestampMs: d.timestampMs,
+      transcriptId: d.transcriptId,
+    })),
+    actionItems: mock.actionItems.map((a) => ({
+      id: a.id,
+      task: a.task,
+      owner: a.owner,
+      completed: a.completed,
+      timestampSec: a.timestampSec,
+      timestampMs: a.timestampMs,
+      transcriptId: a.transcriptId,
+    })),
+    highlights: mock.highlights.map((h) => ({
+      id: h.id,
+      timestampSec: h.timestampSec,
+      speaker: h.speaker,
+      text: h.text,
+    })),
+    transcript: mock.transcript.map((line) => ({
+      id: line.id,
+      speaker: line.speaker,
+      speakerName: line.speakerName,
+      text: line.text,
+      timestampSec: line.timestampSec,
+      startMs: line.startMs,
+      endMs: line.endMs,
+      isHighlighted: line.isHighlighted,
+    })),
+  };
+}
