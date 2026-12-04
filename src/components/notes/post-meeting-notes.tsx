@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -14,6 +14,8 @@ import {
   Loader2,
   Printer,
   Radio,
+  RotateCcw,
+  Send,
   Share2,
   Trash2,
 } from "lucide-react";
@@ -176,6 +178,54 @@ export function PostMeetingNotes({
 
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [isOwner, setIsOwner] = useState(false);
+  const [webhookConfigured, setWebhookConfigured] = useState<boolean | null>(
+    null
+  );
+  const [webhookDialogOpen, setWebhookDialogOpen] = useState(false);
+  const [webhookState, setWebhookState] = useState<
+    | { kind: "idle" }
+    | { kind: "loading" }
+    | { kind: "sent"; sentCount: number }
+    | { kind: "failed"; error: string }
+  >({ kind: "idle" });
+
+  useEffect(() => {
+    if (!isPersisted) return;
+    let active = true;
+
+    const initOwnerAndWebhookStatus = async () => {
+      const hasToken = Boolean(getOwnerToken(meeting.id)?.trim());
+      if (active) {
+        setIsOwner(hasToken);
+      }
+      if (!hasToken) {
+        if (active) setWebhookConfigured(false);
+        return;
+      }
+
+      try {
+        const res = await fetch(`/api/meetings/${meeting.id}/webhook`, {
+          cache: "no-store",
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          configured?: boolean;
+        };
+        if (active) {
+          setWebhookConfigured(Boolean(res.ok && data.configured));
+        }
+      } catch {
+        if (active) {
+          setWebhookConfigured(false);
+        }
+      }
+    };
+
+    void initOwnerAndWebhookStatus();
+    return () => {
+      active = false;
+    };
+  }, [isPersisted, meeting.id]);
 
   const isShareAllowed = !isPersisted || meeting.status === "ready";
   const effectiveIsShared = isPersisted
@@ -206,6 +256,73 @@ export function PostMeetingNotes({
   function openDeleteDialog() {
     setDeleteError(null);
     setDeleteOpen(true);
+  }
+
+  function openWebhookDialog() {
+    if (
+      !isPersisted ||
+      !isOwner ||
+      meeting.status !== "ready" ||
+      !webhookConfigured ||
+      meeting.actionItems.length === 0
+    ) {
+      return;
+    }
+    setWebhookState({ kind: "idle" });
+    setWebhookDialogOpen(true);
+  }
+
+  async function handleConfirmSendWebhook() {
+    if (!isPersisted || webhookState.kind === "loading") return;
+
+    const tokenToSend = getOwnerToken(meeting.id)?.trim() ?? "";
+    if (!tokenToSend) {
+      setWebhookState({
+        kind: "failed",
+        error:
+          "You can only send action items from the browser that created this meeting.",
+      });
+      return;
+    }
+
+    setWebhookState({ kind: "loading" });
+    try {
+      const res = await fetch(`/api/meetings/${meeting.id}/webhook`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ownerToken: tokenToSend }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        delivered?: boolean;
+        sentCount?: number;
+        error?: string;
+      };
+
+      if (!res.ok || !data.delivered) {
+        setWebhookState({
+          kind: "failed",
+          error:
+            data.error ?? "Unable to deliver action items to the webhook.",
+        });
+        return;
+      }
+
+      setWebhookState({
+        kind: "sent",
+        sentCount:
+          typeof data.sentCount === "number"
+            ? data.sentCount
+            : meeting.actionItems.length,
+      });
+    } catch {
+      setWebhookState({
+        kind: "failed",
+        error: "Network error while delivering action items to the webhook.",
+      });
+    }
   }
 
   async function enableShareLink() {
@@ -496,6 +613,39 @@ export function PostMeetingNotes({
               <Share2 className="size-3.5" />
               <span>Share Link</span>
             </Button>
+
+            {isPersisted && isOwner && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={
+                  meeting.status !== "ready" ||
+                  webhookConfigured !== true ||
+                  meeting.actionItems.length === 0
+                }
+                data-webhook-configured={
+                  webhookConfigured === null
+                    ? "checking"
+                    : webhookConfigured
+                      ? "true"
+                      : "false"
+                }
+                title={
+                  meeting.status !== "ready"
+                    ? "Generate meeting notes before sending action items"
+                    : webhookConfigured !== true
+                      ? "Webhook disabled: ACTION_WEBHOOK_URL is not configured on the server"
+                      : meeting.actionItems.length === 0
+                        ? "No action items available to send"
+                        : "Send action items to preconfigured server webhook"
+                }
+                onClick={openWebhookDialog}
+                className="h-9 rounded-xl border-border bg-white px-3 text-xs font-semibold text-ink hover:bg-ivory disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Send className="size-3.5 text-aqua" />
+                <span>Send action items to webhook</span>
+              </Button>
+            )}
 
             <Button
               type="button"
@@ -852,6 +1002,100 @@ export function PostMeetingNotes({
                 </span>
               )}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Send Action Items to Server Webhook Dialog */}
+      <Dialog
+        open={webhookDialogOpen}
+        onOpenChange={(nextOpen) => {
+          if (webhookState.kind === "loading") return;
+          setWebhookDialogOpen(nextOpen);
+        }}
+      >
+        <DialogContent className="rounded-[16px] border border-border bg-white p-6 text-ink sm:max-w-md">
+          <DialogHeader>
+            <div className="inline-flex w-fit items-center gap-1.5 rounded-full border border-border bg-ivory px-2.5 py-0.5 text-xs font-medium text-ink-muted">
+              <Send className="size-3.5 text-aqua" />
+              <span>Server Action Webhook</span>
+            </div>
+            <DialogTitle className="pt-1 text-lg font-semibold text-ink">
+              Send action items to webhook?
+            </DialogTitle>
+            <DialogDescription className="text-sm leading-relaxed text-ink-muted">
+              Delivers {meeting.actionItems.length} action{" "}
+              {meeting.actionItems.length === 1 ? "item" : "items"} to your
+              server-configured webhook endpoint. Only meeting title, date,
+              active share link (if enabled), and action-item tasks, owners,
+              timestamps, and completion status are sent. No transcripts, raw
+              audio, IDs, or secrets are included.
+            </DialogDescription>
+          </DialogHeader>
+
+          {webhookState.kind === "sent" && (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-xl border border-aqua/40 bg-ivory px-3.5 py-3 text-xs font-medium text-ink"
+            >
+              <Check className="mt-0.5 size-4 shrink-0 text-aqua" />
+              <span>
+                Sent {webhookState.sentCount} action{" "}
+                {webhookState.sentCount === 1 ? "item" : "items"} to webhook.
+              </span>
+            </div>
+          )}
+
+          {webhookState.kind === "failed" && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-xl border border-ink/25 bg-ivory px-3.5 py-3 text-xs font-medium text-ink"
+            >
+              <AlertCircle className="mt-0.5 size-4 shrink-0 text-ink" />
+              <span>{webhookState.error}</span>
+            </div>
+          )}
+
+          <DialogFooter className="-mx-6 -mb-6 rounded-b-[16px] border-t border-border bg-ivory px-6 py-4">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={webhookState.kind === "loading"}
+              onClick={() => setWebhookDialogOpen(false)}
+              className="h-9 rounded-xl border-border bg-white px-4 text-xs font-semibold text-ink"
+            >
+              {webhookState.kind === "sent" ? "Close" : "Cancel"}
+            </Button>
+
+            {webhookState.kind === "failed" ? (
+              <Button
+                type="button"
+                onClick={() => void handleConfirmSendWebhook()}
+                className="h-9 rounded-xl bg-ink px-4 text-xs font-semibold text-ivory hover:bg-ink/90"
+              >
+                <RotateCcw className="size-3.5" />
+                <span>Retry Delivery</span>
+              </Button>
+            ) : webhookState.kind !== "sent" ? (
+              <Button
+                type="button"
+                disabled={webhookState.kind === "loading"}
+                onClick={() => void handleConfirmSendWebhook()}
+                className="h-9 rounded-xl bg-ink px-4 text-xs font-semibold text-ivory hover:bg-ink/90"
+              >
+                {webhookState.kind === "loading" ? (
+                  <>
+                    <Loader2 className="size-3.5 animate-spin" />
+                    <span>Sending Action Items...</span>
+                  </>
+                ) : (
+                  <>
+                    <Send className="size-3.5" />
+                    <span>Confirm &amp; Send</span>
+                  </>
+                )}
+              </Button>
+            ) : null}
           </DialogFooter>
         </DialogContent>
       </Dialog>
