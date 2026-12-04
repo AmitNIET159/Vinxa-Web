@@ -38,9 +38,13 @@ export async function POST(
     );
   }
 
-  const payload = body as { ownerToken?: unknown };
+  const payload = body as {
+    ownerToken?: unknown;
+    refreshSpeakerMappings?: unknown;
+  };
   const ownerToken =
     typeof payload.ownerToken === "string" ? payload.ownerToken.trim() : "";
+  const refreshSpeakerMappings = payload.refreshSpeakerMappings === true;
 
   if (!ownerToken) {
     return NextResponse.json(
@@ -72,7 +76,10 @@ export async function POST(
       );
     }
 
-    if (existing.status === "ready" || existing.summary !== null) {
+    if (
+      !refreshSpeakerMappings &&
+      (existing.status === "ready" || existing.summary !== null)
+    ) {
       return NextResponse.json({
         meeting: toMeetingDetailDTO(existing),
         alreadyFinalized: true,
@@ -97,16 +104,26 @@ export async function POST(
       );
     }
 
-    const generated = await generateMeetingNotesFromTranscript(transcript);
+    const generated = await generateMeetingNotesFromTranscript(
+      transcript,
+      existing.speakerMappings
+    );
     const now = new Date();
 
+    const updateFilter = refreshSpeakerMappings
+      ? {
+          _id: objectId,
+          ownerToken: existing.ownerToken,
+        }
+      : {
+          _id: objectId,
+          ownerToken: existing.ownerToken,
+          summary: null,
+          status: { $ne: "ready" as const },
+        };
+
     const updated = await collection.findOneAndUpdate(
-      {
-        _id: objectId,
-        ownerToken: existing.ownerToken,
-        summary: null,
-        status: { $ne: "ready" },
-      },
+      updateFilter,
       {
         $set: {
           summary: generated.summary,

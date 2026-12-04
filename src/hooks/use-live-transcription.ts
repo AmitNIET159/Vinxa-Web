@@ -2,6 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CaptureStatus } from "@/hooks/use-audio-capture";
+import {
+  normalizeDiarizedSpeakerLabel,
+  resolveTurnSpeakerFromAssemblyAi,
+  UNCERTAIN_SPEAKER_LABEL,
+} from "@/lib/speakers";
 import type { PersistedTranscriptItem } from "@/types/meeting";
 
 export type TranscriptionConnectionState =
@@ -38,6 +43,7 @@ interface UseLiveTranscriptionResult {
   error: TranscriptionErrorState | null;
   noTranscriptWarning: boolean;
   partialText: string;
+  partialSpeaker: string | null;
   partialStartMs: number | null;
   finalTurns: PersistedTranscriptItem[];
   reconnect: () => void;
@@ -48,6 +54,8 @@ interface AssemblyAiWord {
   text?: string;
   start?: number;
   end?: number;
+  speaker?: string;
+  speaker_label?: string;
 }
 
 interface AssemblyAiMessage {
@@ -57,6 +65,7 @@ interface AssemblyAiMessage {
   end_of_turn?: boolean;
   turn_is_formatted?: boolean;
   transcript?: string;
+  speaker_label?: string;
   words?: AssemblyAiWord[];
   error?: string;
 }
@@ -123,6 +132,7 @@ export function useLiveTranscription({
   const [error, setError] = useState<TranscriptionErrorState | null>(null);
   const [noTranscriptWarning, setNoTranscriptWarning] = useState(false);
   const [partialText, setPartialText] = useState("");
+  const [partialSpeaker, setPartialSpeaker] = useState<string | null>(null);
   const [partialStartMs, setPartialStartMs] = useState<number | null>(null);
   const [finalTurns, setFinalTurns] =
     useState<PersistedTranscriptItem[]>(initialTranscript);
@@ -262,6 +272,7 @@ export function useLiveTranscription({
 
     closeSocket();
     setPartialText("");
+    setPartialSpeaker(null);
     setPartialStartMs(null);
     setConnectionState("idle");
     isFinalizingRef.current = false;
@@ -316,6 +327,7 @@ export function useLiveTranscription({
       if (captureStatus !== "recording") {
         // eslint-disable-next-line react-hooks/set-state-in-effect
         setPartialText("");
+        setPartialSpeaker(null);
         setPartialStartMs(null);
         setNoTranscriptWarning(false);
         setConnectionState("idle");
@@ -410,12 +422,14 @@ export function useLiveTranscription({
 
       if (cancelled) return;
 
-      // 3. Open AssemblyAI Streaming v3 WebSocket.
+      // 3. Open AssemblyAI Streaming v3 WebSocket with speaker diarization enabled.
       const wsParams = new URLSearchParams({
         token: tempToken,
         speech_model: SPEECH_MODEL,
         sample_rate: String(TARGET_SAMPLE_RATE),
         format_turns: "true",
+        speaker_labels: "true",
+        max_speakers: "4",
       });
 
       const wsUrl = `${ASSEMBLYAI_WS_URL}?${wsParams.toString()}`;
@@ -536,15 +550,28 @@ export function useLiveTranscription({
           if (!msg.end_of_turn) {
             setPartialText(rawTranscript);
             setPartialStartMs(rawTranscript.length > 0 ? startMs : null);
+            const normalizedPartialSpeaker = normalizeDiarizedSpeakerLabel(
+              msg.speaker_label
+            );
+            setPartialSpeaker(
+              rawTranscript.length > 0 &&
+                normalizedPartialSpeaker !== UNCERTAIN_SPEAKER_LABEL
+                ? normalizedPartialSpeaker
+                : null
+            );
             return;
           }
 
           setPartialText("");
+          setPartialSpeaker(null);
           setPartialStartMs(null);
 
           if (!rawTranscript) {
             return;
           }
+
+          const { speaker, speakerUncertain } =
+            resolveTurnSpeakerFromAssemblyAi(msg.speaker_label, msg.words);
 
           const turnKey =
             typeof msg.turn_order === "number"
@@ -553,7 +580,8 @@ export function useLiveTranscription({
 
           const nextTurn: PersistedTranscriptItem = {
             id: turnKey,
-            speaker: "Speaker 1",
+            speaker,
+            ...(speakerUncertain ? { speakerUncertain: true } : {}),
             text: rawTranscript,
             startMs,
             endMs,
@@ -675,6 +703,7 @@ export function useLiveTranscription({
     error,
     noTranscriptWarning,
     partialText,
+    partialSpeaker,
     partialStartMs,
     finalTurns,
     reconnect,

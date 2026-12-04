@@ -6,6 +6,7 @@ import {
   MongoNotConfiguredError,
 } from "@/lib/mongodb";
 import { tokensMatch } from "@/lib/owner-token-server";
+import { sanitizeSpeakerMappings } from "@/lib/speakers";
 import type { MeetingStatus, PersistedTranscriptItem } from "@/types/meeting";
 
 const VALID_STATUSES: MeetingStatus[] = [
@@ -43,6 +44,7 @@ function sanitizeTranscriptItems(
     const entry = raw as {
       id?: unknown;
       speaker?: unknown;
+      speakerUncertain?: unknown;
       text?: unknown;
       startMs?: unknown;
       endMs?: unknown;
@@ -100,6 +102,7 @@ function sanitizeTranscriptItems(
     sanitized.push({
       id,
       speaker,
+      ...(entry.speakerUncertain === true ? { speakerUncertain: true } : {}),
       text,
       startMs: safeStart,
       endMs: safeEnd,
@@ -182,6 +185,7 @@ export async function PATCH(
   const payload = body as {
     ownerToken?: unknown;
     transcript?: unknown;
+    speakerMappings?: unknown;
     status?: unknown;
   };
 
@@ -198,6 +202,7 @@ export async function PATCH(
   const updateFields: {
     updatedAt: Date;
     transcript?: PersistedTranscriptItem[];
+    speakerMappings?: Record<string, string>;
     status?: MeetingStatus;
   } = {
     updatedAt: new Date(),
@@ -211,6 +216,23 @@ export async function PATCH(
       return NextResponse.json({ error: validated.error }, { status: 400 });
     }
     updateFields.transcript = validated.items;
+    hasMutatedField = true;
+  }
+
+  if (payload.speakerMappings !== undefined) {
+    if (
+      !payload.speakerMappings ||
+      typeof payload.speakerMappings !== "object" ||
+      Array.isArray(payload.speakerMappings)
+    ) {
+      return NextResponse.json(
+        { error: "speakerMappings must be an object." },
+        { status: 400 }
+      );
+    }
+    updateFields.speakerMappings = sanitizeSpeakerMappings(
+      payload.speakerMappings
+    );
     hasMutatedField = true;
   }
 
@@ -233,7 +255,7 @@ export async function PATCH(
 
   if (!hasMutatedField) {
     return NextResponse.json(
-      { error: "Provide transcript or status to update." },
+      { error: "Provide transcript, speakerMappings, or status to update." },
       { status: 400 }
     );
   }

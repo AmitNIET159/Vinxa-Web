@@ -130,6 +130,7 @@ export async function POST(request: Request) {
       createdAt: now,
       updatedAt: now,
       transcript: [],
+      speakerMappings: {},
       summary: null,
       keyTakeaways: [],
       decisions: [],

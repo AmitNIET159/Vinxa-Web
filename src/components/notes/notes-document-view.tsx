@@ -24,17 +24,27 @@ import {
   formatShortTimestamp,
   formatSourceModeLabel,
 } from "@/lib/format";
+import {
+  getSpeakerBadgeTone,
+  OVERLAPPING_SPEECH_NOTICE,
+  resolveSpeakerDisplayName,
+  UNCERTAIN_SPEAKER_LABEL,
+} from "@/lib/speakers";
 import { cn } from "@/lib/utils";
 import type { MockMeeting, SharedMeetingDTO } from "@/types/meeting";
 import type { NotesGenerationState } from "@/components/notes/post-meeting-notes";
+import { SpeakerMappingCard } from "@/components/notes/speaker-mapping-card";
 
-type TranscriptFilter = "all" | "Speaker 1" | "Speaker 2" | "highlighted";
+type TranscriptFilter = string;
 
 interface NotesDocumentViewProps {
   meeting: MockMeeting | SharedMeetingDTO;
   readOnly?: boolean;
   notesGeneration?: NotesGenerationState;
   onRetryFinalize?: () => void;
+  onSaveSpeakerMappings?: (
+    mappings: Record<string, string>
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export function NotesDocumentView({
@@ -42,6 +52,7 @@ export function NotesDocumentView({
   readOnly = false,
   notesGeneration,
   onRetryFinalize,
+  onSaveSpeakerMappings,
 }: NotesDocumentViewProps) {
   const [completedOverrides, setCompletedOverrides] = useState<
     Record<string, boolean>
@@ -64,25 +75,57 @@ export function NotesDocumentView({
 
   const lineRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
+  const speakerMappings =
+    "speakerMappings" in meeting ? meeting.speakerMappings : undefined;
+
+  const availableSpeakerFilters = useMemo(() => {
+    const seen = new Set<string>();
+    for (const line of meeting.transcript) {
+      if (line.speaker && line.speaker !== UNCERTAIN_SPEAKER_LABEL) {
+        seen.add(line.speaker);
+      }
+    }
+    return Array.from(seen).map((speakerKey) => ({
+      id: speakerKey,
+      label: resolveSpeakerDisplayName(speakerKey, speakerMappings),
+    }));
+  }, [meeting.transcript, speakerMappings]);
+
   const filteredTranscript = useMemo(() => {
     const q = transcriptQuery.trim().toLowerCase();
     return meeting.transcript.filter((line) => {
-      if (transcriptFilter === "Speaker 1" && line.speaker !== "Speaker 1") {
-        return false;
-      }
-      if (transcriptFilter === "Speaker 2" && line.speaker !== "Speaker 2") {
-        return false;
-      }
-      if (transcriptFilter === "highlighted" && !line.isHighlighted) {
-        return false;
+      if (transcriptFilter === "highlighted") {
+        if (!line.isHighlighted) return false;
+      } else if (transcriptFilter !== "all") {
+        const hasFilterKey = availableSpeakerFilters.some(
+          (item) => item.id === transcriptFilter
+        );
+        if (hasFilterKey && line.speaker !== transcriptFilter) {
+          return false;
+        }
       }
       if (!q) return true;
+      const resolvedSpeaker = resolveSpeakerDisplayName(
+        line.speaker,
+        speakerMappings,
+        line.speakerName
+      );
       return (
         line.text.toLowerCase().includes(q) ||
-        (line.speakerName?.toLowerCase().includes(q) ?? false)
+        line.speaker.toLowerCase().includes(q) ||
+        resolvedSpeaker.toLowerCase().includes(q) ||
+        ((line.speakerUncertain ||
+          line.speaker === UNCERTAIN_SPEAKER_LABEL) &&
+          OVERLAPPING_SPEECH_NOTICE.toLowerCase().includes(q))
       );
     });
-  }, [meeting.transcript, transcriptFilter, transcriptQuery]);
+  }, [
+    availableSpeakerFilters,
+    meeting.transcript,
+    speakerMappings,
+    transcriptFilter,
+    transcriptQuery,
+  ]);
 
   const jumpToTranscript = (targetRef: {
     transcriptId?: string;
@@ -174,22 +217,17 @@ export function NotesDocumentView({
         {meeting.speakers.length > 0 && (
           <div className="mt-4 flex flex-wrap items-center gap-2.5">
             {meeting.speakers.map((speaker) => {
-              const isTwo = speaker.label === "Speaker 2";
+              const tone = getSpeakerBadgeTone(speaker.label);
               return (
                 <span
                   key={speaker.label}
                   className={cn(
-                    "inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium text-ink",
-                    isTwo
-                      ? "border-aqua/45 bg-aqua/10"
-                      : "border-border bg-white"
+                    "inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium",
+                    tone.badgeClass
                   )}
                 >
                   <span
-                    className={cn(
-                      "h-2 w-2 rounded-full",
-                      isTwo ? "bg-aqua" : "bg-ink"
-                    )}
+                    className={cn("h-2 w-2 rounded-full", tone.dotClass)}
                   />
                   <span className="font-semibold">{speaker.label}</span>
                   <span className="text-ink-muted">{speaker.displayName}</span>
@@ -284,6 +322,15 @@ export function NotesDocumentView({
               )}
             </CardContent>
           </Card>
+
+          {/* Editable Speaker Mapping (Owner persisted notes only) */}
+          {!readOnly && onSaveSpeakerMappings && (
+            <SpeakerMappingCard
+              transcript={meeting.transcript}
+              speakerMappings={speakerMappings}
+              onSaveSpeakerMappings={onSaveSpeakerMappings}
+            />
+          )}
 
           {/* Key Decisions */}
           <Card className="rounded-[16px] border border-border bg-white py-5 shadow-[0_1px_3px_rgba(16,42,44,0.05)]">
@@ -503,14 +550,11 @@ export function NotesDocumentView({
               </div>
 
               <div className="flex flex-wrap gap-1.5">
-                {(
-                  [
-                    { id: "all", label: "All" },
-                    { id: "Speaker 1", label: "Speaker 1" },
-                    { id: "Speaker 2", label: "Speaker 2" },
-                    { id: "highlighted", label: "Highlights" },
-                  ] as const
-                ).map((pill) => (
+                {[
+                  { id: "all", label: "All" },
+                  ...availableSpeakerFilters,
+                  { id: "highlighted", label: "Highlights" },
+                ].map((pill) => (
                   <button
                     key={pill.id}
                     type="button"
@@ -539,7 +583,15 @@ export function NotesDocumentView({
                 </div>
               ) : (
                 filteredTranscript.map((line) => {
-                  const isTwo = line.speaker === "Speaker 2";
+                  const isUncertain =
+                    Boolean(line.speakerUncertain) ||
+                    line.speaker === UNCERTAIN_SPEAKER_LABEL;
+                  const tone = getSpeakerBadgeTone(line.speaker, isUncertain);
+                  const displaySpeaker = resolveSpeakerDisplayName(
+                    line.speaker,
+                    speakerMappings,
+                    line.speakerName
+                  );
                   const isFocused = focusedTranscriptId === line.id;
 
                   return (
@@ -557,24 +609,28 @@ export function NotesDocumentView({
                             : "border-border bg-white"
                       )}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span
                             className={cn(
-                              "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold text-ink",
-                              isTwo
-                                ? "border-aqua/45 bg-aqua/12"
-                                : "border-ink/15 bg-ivory"
+                              "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold",
+                              tone.badgeClass
                             )}
                           >
                             <span
                               className={cn(
                                 "h-1.5 w-1.5 rounded-full",
-                                isTwo ? "bg-aqua" : "bg-ink"
+                                tone.dotClass
                               )}
                             />
-                            {line.speakerName ?? line.speaker}
+                            {displaySpeaker}
                           </span>
+
+                          {isUncertain && (
+                            <span className="rounded-full border border-dashed border-ink/20 bg-ivory px-2 py-0.5 text-[10px] font-medium text-ink-muted">
+                              {OVERLAPPING_SPEECH_NOTICE}
+                            </span>
+                          )}
 
                           {line.isHighlighted && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-lime px-2 py-0.5 text-[10px] font-semibold text-ink">

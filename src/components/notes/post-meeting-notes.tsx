@@ -30,6 +30,11 @@ import {
 } from "@/components/ui/dialog";
 import { formatShortTimestamp } from "@/lib/format";
 import { getOwnerToken, removeOwnerToken } from "@/lib/owner-tokens";
+import {
+  OVERLAPPING_SPEECH_NOTICE,
+  resolveSpeakerDisplayName,
+  UNCERTAIN_SPEAKER_LABEL,
+} from "@/lib/speakers";
 import type { MockMeeting } from "@/types/meeting";
 
 export interface NotesGenerationState {
@@ -43,6 +48,9 @@ interface PostMeetingNotesProps {
   notesGeneration?: NotesGenerationState;
   onRetryFinalize?: () => void;
   onShareStateChange?: (isShared: boolean, shareToken: string | null) => void;
+  onSaveSpeakerMappings?: (
+    mappings: Record<string, string>
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 function extractShareTokenFromUrl(shareUrl: string): string | null {
@@ -70,7 +78,14 @@ function buildMarkdownPreview(meeting: MockMeeting): string {
         : meeting.transcript.length > 0
           ? Array.from(
               new Set(
-                meeting.transcript.map((line) => line.speakerName ?? line.speaker)
+                meeting.transcript.map(
+                  (line) =>
+                    line.speakerName ??
+                    resolveSpeakerDisplayName(
+                      line.speaker,
+                      meeting.speakerMappings
+                    )
+                )
               )
             ).join(", ")
           : "Pending"
@@ -101,10 +116,16 @@ function buildMarkdownPreview(meeting: MockMeeting): string {
     ``,
     `## Transcript`,
     ...(meeting.transcript.length > 0
-      ? meeting.transcript.map(
-          (line) =>
-            `- [${formatShortTimestamp(line.timestampSec)}] **${line.speakerName ?? line.speaker}:** ${line.text}`
-        )
+      ? meeting.transcript.map((line) => {
+          const speakerLabel =
+            line.speakerName ??
+            resolveSpeakerDisplayName(line.speaker, meeting.speakerMappings);
+          const uncertainSuffix =
+            line.speakerUncertain || line.speaker === UNCERTAIN_SPEAKER_LABEL
+              ? ` _(${OVERLAPPING_SPEECH_NOTICE})_`
+              : "";
+          return `- [${formatShortTimestamp(line.timestampSec)}] **${speakerLabel}**${uncertainSuffix}: ${line.text}`;
+        })
       : ["_No transcript recorded yet._"]),
   ];
   return lines.join("\n");
@@ -116,6 +137,7 @@ export function PostMeetingNotes({
   notesGeneration,
   onRetryFinalize,
   onShareStateChange,
+  onSaveSpeakerMappings,
 }: PostMeetingNotesProps) {
   const router = useRouter();
   const [shareOpen, setShareOpen] = useState(false);
@@ -476,6 +498,7 @@ export function PostMeetingNotes({
           meeting={meeting}
           notesGeneration={notesGeneration}
           onRetryFinalize={onRetryFinalize}
+          onSaveSpeakerMappings={isPersisted ? onSaveSpeakerMappings : undefined}
         />
       </main>
 

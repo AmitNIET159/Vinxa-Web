@@ -15,6 +15,7 @@ interface SharedMeetingProjection {
   title: string;
   createdAt: Date;
   transcript?: PersistedTranscriptItem[];
+  speakerMappings?: Record<string, string>;
   summary?: string | null;
   keyTakeaways?: string[];
   decisions?: PersistedDecisionItem[];
@@ -42,6 +43,7 @@ export async function getSharedMeetingByToken(
           title: 1,
           createdAt: 1,
           transcript: 1,
+          speakerMappings: 1,
           summary: 1,
           keyTakeaways: 1,
           decisions: 1,
@@ -58,7 +60,8 @@ export async function getSharedMeetingByToken(
     const mapped = mapPersistedSections(
       transcript,
       Array.isArray(doc.decisions) ? doc.decisions : [],
-      Array.isArray(doc.actionItems) ? doc.actionItems : []
+      Array.isArray(doc.actionItems) ? doc.actionItems : [],
+      doc.speakerMappings
     );
 
     return {
@@ -69,7 +72,7 @@ export async function getSharedMeetingByToken(
           : String(doc.createdAt)
       ),
       durationSec: computeDurationSecFromTranscript(transcript),
-      speakers: [],
+      speakers: mapped.speakers,
       summary: doc.summary ?? "",
       takeaways: Array.isArray(doc.keyTakeaways) ? doc.keyTakeaways : [],
       decisions: mapped.decisions,

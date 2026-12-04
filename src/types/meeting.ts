@@ -7,13 +7,14 @@ export type SignalKind = "decision" | "action_item" | "question";
 export interface MeetingHighlight {
   id: string;
   timestampSec: number;
-  speaker: "Speaker 1" | "Speaker 2";
+  speaker: string;
   text: string;
 }
 
 export interface PersistedTranscriptItem {
   id: string;
   speaker: string;
+  speakerUncertain?: boolean;
   text: string;
   startMs: number;
   endMs: number;
@@ -21,8 +22,9 @@ export interface PersistedTranscriptItem {
 
 export interface TranscriptLine {
   id: string;
-  speaker: "Speaker 1" | "Speaker 2";
+  speaker: string;
   speakerName?: string;
+  speakerUncertain?: boolean;
   text: string;
   timestampSec: number;
   startMs?: number;
@@ -76,7 +78,8 @@ export interface MockMeeting {
   durationSec: number;
   sourceMode: AudioSourceMode;
   status: MeetingStatus;
-  speakers: Array<{ label: "Speaker 1" | "Speaker 2"; displayName: string }>;
+  speakers: Array<{ label: string; displayName: string }>;
+  speakerMappings?: Record<string, string>;
   summary: string;
   takeaways: string[];
   decisions: MeetingDecision[];
@@ -121,6 +124,7 @@ export interface MeetingDetailDTO {
   createdAt: string;
   updatedAt: string;
   transcript: PersistedTranscriptItem[];
+  speakerMappings?: Record<string, string>;
   summary: string | null;
   keyTakeaways: string[];
   decisions: PersistedDecisionItem[];
@@ -133,7 +137,7 @@ export interface SharedMeetingDTO {
   title: string;
   dateLabel: string;
   durationSec: number;
-  speakers: Array<{ label: "Speaker 1" | "Speaker 2"; displayName: string }>;
+  speakers: Array<{ label: string; displayName: string }>;
   summary: string;
   takeaways: string[];
   decisions: MeetingDecision[];

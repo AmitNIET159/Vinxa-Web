@@ -43,6 +43,12 @@ import {
   MOCK_TRANSCRIPT_SCRIPT,
 } from "@/lib/mock-transcript";
 import { getOwnerToken } from "@/lib/owner-tokens";
+import {
+  getSpeakerBadgeTone,
+  OVERLAPPING_SPEECH_NOTICE,
+  resolveSpeakerDisplayName,
+  UNCERTAIN_SPEAKER_LABEL,
+} from "@/lib/speakers";
 import { cn } from "@/lib/utils";
 import type {
   AudioSourceMode,
@@ -54,7 +60,8 @@ import type {
 
 interface TimelineEntry {
   id: string;
-  speaker: "Speaker 1" | "Speaker 2";
+  speaker: string;
+  speakerUncertain?: boolean;
   text: string;
   timestampSec: number;
   isHighlighted: boolean;
@@ -133,7 +140,8 @@ export function LiveRecordingWorkspace({
     if (!isPersisted) return [];
     return meeting.transcript.map((item) => ({
       id: item.id,
-      speaker: item.speaker || "Speaker 1",
+      speaker: item.speaker || UNCERTAIN_SPEAKER_LABEL,
+      ...(item.speakerUncertain ? { speakerUncertain: true } : {}),
       text: item.text,
       startMs: item.startMs ?? item.timestampSec * 1000,
       endMs: item.endMs ?? item.timestampSec * 1000,
@@ -145,6 +153,7 @@ export function LiveRecordingWorkspace({
     error: transcriptionError,
     noTranscriptWarning,
     partialText,
+    partialSpeaker,
     partialStartMs,
     finalTurns,
     reconnect: reconnectTranscription,
@@ -235,12 +244,24 @@ export function LiveRecordingWorkspace({
 
     return finalTurns.map((turn) => ({
       id: turn.id,
-      speaker: "Speaker 1",
+      speaker: turn.speaker,
+      speakerUncertain: turn.speakerUncertain,
       text: turn.text,
       timestampSec: Math.floor(turn.startMs / 1000),
       isHighlighted: Boolean(highlightedIds[turn.id]),
     }));
   }, [finalTurns, highlightedIds, isPersisted, mockEntries]);
+
+  const detectedLiveSpeakers = useMemo(() => {
+    if (!isPersisted) return [];
+    const seen = new Set<string>();
+    for (const entry of entries) {
+      if (entry.speaker && entry.speaker !== UNCERTAIN_SPEAKER_LABEL) {
+        seen.add(entry.speaker);
+      }
+    }
+    return Array.from(seen);
+  }, [entries, isPersisted]);
 
   useEffect(() => {
     const el = scrollContainerRef.current;
@@ -327,7 +348,8 @@ export function LiveRecordingWorkspace({
 
     const safePayload = turnsToPersist.map((item) => ({
       id: item.id,
-      speaker: "Speaker 1",
+      speaker: item.speaker,
+      ...(item.speakerUncertain ? { speakerUncertain: true } : {}),
       text: item.text,
       startMs: item.startMs,
       endMs: item.endMs,
@@ -851,15 +873,39 @@ export function LiveRecordingWorkspace({
                 </span>
               </div>
 
-              <div className="flex items-center gap-3 text-xs">
-                <span className="inline-flex items-center gap-1.5 font-medium text-ink">
-                  <span className="h-2 w-2 rounded-full bg-ink" />
-                  Speaker 1
-                </span>
-                {!isPersisted && (
-                  <span className="inline-flex items-center gap-1.5 font-medium text-ink">
-                    <span className="h-2 w-2 rounded-full bg-aqua" />
-                    Speaker 2
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                {!isPersisted ? (
+                  <>
+                    <span className="inline-flex items-center gap-1.5 font-medium text-ink">
+                      <span className="h-2 w-2 rounded-full bg-ink" />
+                      Speaker 1
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 font-medium text-ink">
+                      <span className="h-2 w-2 rounded-full bg-aqua" />
+                      Speaker 2
+                    </span>
+                  </>
+                ) : detectedLiveSpeakers.length > 0 ? (
+                  detectedLiveSpeakers.map((speakerLabel) => {
+                    const tone = getSpeakerBadgeTone(speakerLabel);
+                    return (
+                      <span
+                        key={speakerLabel}
+                        className="inline-flex items-center gap-1.5 font-medium text-ink"
+                      >
+                        <span
+                          className={cn("h-2 w-2 rounded-full", tone.dotClass)}
+                        />
+                        {resolveSpeakerDisplayName(
+                          speakerLabel,
+                          meeting.speakerMappings
+                        )}
+                      </span>
+                    );
+                  })
+                ) : (
+                  <span className="font-medium text-ink-muted">
+                    Detecting speakers A–D
                   </span>
                 )}
               </div>
@@ -885,7 +931,17 @@ export function LiveRecordingWorkspace({
                 <div className="relative pl-6 before:absolute before:top-2 before:bottom-2 before:left-[9px] before:w-px before:bg-border">
                   <div className="space-y-5">
                     {entries.map((entry) => {
-                      const isSpeakerTwo = entry.speaker === "Speaker 2";
+                      const isUncertain =
+                        entry.speakerUncertain ||
+                        entry.speaker === UNCERTAIN_SPEAKER_LABEL;
+                      const tone = getSpeakerBadgeTone(
+                        entry.speaker,
+                        entry.speakerUncertain
+                      );
+                      const speakerLabel = resolveSpeakerDisplayName(
+                        entry.speaker,
+                        meeting.speakerMappings
+                      );
                       const isPulsing = pulseLineId === entry.id;
 
                       return (
@@ -908,30 +964,32 @@ export function LiveRecordingWorkspace({
                               "absolute top-5 -left-[22px] h-3 w-3 rounded-full border-2 border-white",
                               entry.isHighlighted
                                 ? "bg-lime ring-2 ring-ink/30"
-                                : isSpeakerTwo
-                                  ? "bg-aqua"
-                                  : "bg-ink"
+                                : tone.dotClass
                             )}
                           />
 
                           <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-2.5">
+                            <div className="flex flex-wrap items-center gap-2.5">
                               <span
                                 className={cn(
-                                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold text-ink",
-                                  isSpeakerTwo
-                                    ? "border-aqua/45 bg-aqua/12"
-                                    : "border-ink/15 bg-ivory"
+                                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold",
+                                  tone.badgeClass
                                 )}
                               >
                                 <span
                                   className={cn(
                                     "h-1.5 w-1.5 rounded-full",
-                                    isSpeakerTwo ? "bg-aqua" : "bg-ink"
+                                    tone.dotClass
                                   )}
                                 />
-                                {entry.speaker}
+                                {speakerLabel}
                               </span>
+
+                              {isUncertain && (
+                                <span className="rounded-full border border-dashed border-ink/20 bg-ivory px-2 py-0.5 text-[11px] font-medium text-ink-muted">
+                                  {OVERLAPPING_SPEECH_NOTICE}
+                                </span>
+                              )}
 
                               <span className="font-mono text-xs font-medium text-ink-muted tabular-nums">
                                 {formatShortTimestamp(entry.timestampSec)}
@@ -972,7 +1030,12 @@ export function LiveRecordingWorkspace({
                         />
                         <div className="flex items-center gap-2.5">
                           <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-white px-2.5 py-0.5 text-xs font-medium text-ink">
-                            Speaker 1
+                            {partialSpeaker
+                              ? resolveSpeakerDisplayName(
+                                  partialSpeaker,
+                                  meeting.speakerMappings
+                                )
+                              : "Detecting speaker"}
                           </span>
                           {partialStartMs !== null && (
                             <span className="font-mono text-xs text-ink-muted tabular-nums">

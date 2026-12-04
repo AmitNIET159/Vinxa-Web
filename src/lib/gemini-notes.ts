@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { ApiError, GoogleGenAI, Type, type Schema } from "@google/genai";
+import {
+  resolveSpeakerDisplayName,
+  sanitizeSpeakerMappings,
+  UNCERTAIN_SPEAKER_LABEL,
+} from "@/lib/speakers";
 import type {
   PersistedActionItem,
   PersistedDecisionItem,
@@ -90,7 +95,7 @@ const SYSTEM_INSTRUCTION = [
   "GROUNDING RULES:",
   "1. Do not invent decisions, action items, owners, deadlines, metrics, or facts.",
   "2. Write concise notes in the predominant spoken language of the transcript.",
-  '3. Use "Unassigned" when an explicit owner for an action item is not stated.',
+  '3. For actionItem owner: use an explicit named owner stated in the transcript, or if a speaker with a mapped human display name (not a generic label like "Speaker A", "Speaker B", "Speaker C", "Speaker D", or "UNKNOWN") commits to an action in first person, use that display name. Otherwise use "Unassigned" and never invent names.',
   "4. For every decision and action item, set sourceTranscriptId to the exact id of an existing transcript line that supports it.",
   "5. Do not create decisions or action items when none are clearly stated; return empty arrays instead.",
   "6. Return strictly valid JSON matching the required schema.",
@@ -125,14 +130,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 function normalizeTranscriptLines(
-  transcript: PersistedTranscriptItem[]
+  transcript: PersistedTranscriptItem[],
+  speakerMappings?: Record<string, string>
 ): GeminiTranscriptLineInput[] {
+  const safeMappings = sanitizeSpeakerMappings(speakerMappings);
   const lines: GeminiTranscriptLineInput[] = [];
 
   for (const item of transcript) {
     if (!item || typeof item !== "object") continue;
     const id = typeof item.id === "string" ? item.id.trim() : "";
-    const speaker = typeof item.speaker === "string" ? item.speaker.trim() : "";
+    const rawSpeaker =
+      typeof item.speaker === "string" && item.speaker.trim()
+        ? item.speaker.trim()
+        : UNCERTAIN_SPEAKER_LABEL;
     const text = typeof item.text === "string" ? item.text.trim() : "";
     const startMs =
       typeof item.startMs === "number" &&
@@ -145,7 +155,10 @@ function normalizeTranscriptLines(
 
     lines.push({
       id,
-      speaker: speaker || "Speaker 1",
+      speaker:
+        rawSpeaker === UNCERTAIN_SPEAKER_LABEL
+          ? UNCERTAIN_SPEAKER_LABEL
+          : resolveSpeakerDisplayName(rawSpeaker, safeMappings),
       text,
       startMs,
     });
@@ -366,9 +379,10 @@ function mapProviderError(error: unknown): GeminiNotesError {
 }
 
 export async function generateMeetingNotesFromTranscript(
-  transcript: PersistedTranscriptItem[]
+  transcript: PersistedTranscriptItem[],
+  speakerMappings?: Record<string, string>
 ): Promise<GeneratedMeetingNotes> {
-  const lines = normalizeTranscriptLines(transcript);
+  const lines = normalizeTranscriptLines(transcript, speakerMappings);
   if (lines.length === 0) {
     throw new GeminiNotesError(
       400,

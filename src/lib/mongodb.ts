@@ -26,6 +26,7 @@ export interface MeetingDbDocument {
   createdAt: Date;
   updatedAt: Date;
   transcript: PersistedTranscriptItem[];
+  speakerMappings?: Record<string, string>;
   summary: string | null;
   keyTakeaways?: string[];
   decisions: PersistedDecisionItem[];

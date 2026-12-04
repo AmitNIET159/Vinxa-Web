@@ -1,4 +1,5 @@
 import type { MeetingDbDocument } from "@/lib/mongodb";
+import { sanitizeSpeakerMappings } from "@/lib/speakers";
 import type { MeetingCardDTO, MeetingDetailDTO } from "@/types/meeting";
 
 type CardSourceDoc = Omit<MeetingDbDocument, "ownerToken" | "transcript">;
@@ -41,6 +42,7 @@ export function toMeetingDetailDTO(doc: DetailSourceDoc): MeetingDetailDTO {
     createdAt: toIsoString(doc.createdAt),
     updatedAt: toIsoString(doc.updatedAt),
     transcript: doc.transcript ?? [],
+    speakerMappings: sanitizeSpeakerMappings(doc.speakerMappings),
     summary: doc.summary ?? null,
     keyTakeaways: Array.isArray(doc.keyTakeaways) ? doc.keyTakeaways : [],
     decisions: doc.decisions ?? [],

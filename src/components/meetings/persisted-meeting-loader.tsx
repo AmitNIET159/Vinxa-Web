@@ -176,6 +176,111 @@ export function PersistedMeetingLoader({
     []
   );
 
+  const handleSaveSpeakerMappings = useCallback(
+    async (
+      nextMappings: Record<string, string>
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const ownerToken = getOwnerToken(meetingId)?.trim() ?? "";
+      if (!ownerToken) {
+        return {
+          ok: false,
+          error:
+            "You can only update speaker names from the browser that created this meeting.",
+        };
+      }
+
+      try {
+        const patchRes = await fetch(`/api/meetings/${meetingId}`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            ownerToken,
+            speakerMappings: nextMappings,
+          }),
+        });
+
+        const patchData = (await patchRes.json().catch(() => ({}))) as {
+          meeting?: MeetingDetailDTO;
+          error?: string;
+        };
+
+        if (!isMountedRef.current) {
+          return { ok: true };
+        }
+
+        if (patchRes.status === 403) {
+          return {
+            ok: false,
+            error:
+              "You can only update speaker names from the browser that created this meeting.",
+          };
+        }
+
+        if (!patchRes.ok || !patchData.meeting) {
+          return {
+            ok: false,
+            error: patchData.error ?? "Unable to save speaker names.",
+          };
+        }
+
+        const updatedDetail = patchData.meeting;
+        setState({
+          kind: "ready",
+          meeting: detailToViewModel(updatedDetail),
+        });
+
+        if (
+          updatedDetail.transcript.length > 0 &&
+          (updatedDetail.status === "ready" || updatedDetail.summary !== null)
+        ) {
+          const finRes = await fetch(`/api/meetings/${meetingId}/finalize`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              ownerToken,
+              refreshSpeakerMappings: true,
+            }),
+          });
+
+          const finData = (await finRes.json().catch(() => ({}))) as {
+            meeting?: MeetingDetailDTO;
+            error?: string;
+          };
+
+          if (!isMountedRef.current) {
+            return { ok: true };
+          }
+
+          if (!finRes.ok || !finData.meeting) {
+            return {
+              ok: false,
+              error:
+                finData.error ??
+                "Speaker names were saved, but AI notes could not refresh right now.",
+            };
+          }
+
+          setState({
+            kind: "ready",
+            meeting: detailToViewModel(finData.meeting),
+          });
+        }
+
+        return { ok: true };
+      } catch {
+        return {
+          ok: false,
+          error: "Network error while saving speaker names.",
+        };
+      }
+    },
+    [meetingId]
+  );
+
   if (state.kind === "loading") {
     return (
       <div className="min-h-screen bg-ivory" aria-busy="true">
@@ -246,6 +351,7 @@ export function PersistedMeetingLoader({
       notesGeneration={notesGeneration}
       onRetryFinalize={() => void finalizeNotes()}
       onShareStateChange={handleShareStateChange}
+      onSaveSpeakerMappings={handleSaveSpeakerMappings}
     />
   );
 }

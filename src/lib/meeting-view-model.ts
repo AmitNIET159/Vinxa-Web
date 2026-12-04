@@ -1,4 +1,9 @@
 import { formatMeetingDate } from "@/lib/format";
+import {
+  DIARIZED_SPEAKER_LABELS,
+  sanitizeSpeakerMappings,
+  UNCERTAIN_SPEAKER_LABEL,
+} from "@/lib/speakers";
 import type {
   MeetingDetailDTO,
   MockMeeting,
@@ -62,9 +67,21 @@ export function computeDurationSecFromTranscript(
 export function mapPersistedSections(
   transcript: PersistedTranscriptItem[],
   decisions: PersistedDecisionItem[],
-  actionItems: PersistedActionItem[]
+  actionItems: PersistedActionItem[],
+  rawSpeakerMappings?: Record<string, string>
 ) {
+  const speakerMappings = sanitizeSpeakerMappings(rawSpeakerMappings);
+
+  const speakers = DIARIZED_SPEAKER_LABELS.filter((label) =>
+    Boolean(speakerMappings[label])
+  ).map((label) => ({
+    label,
+    displayName: speakerMappings[label],
+  }));
+
   return {
+    speakerMappings,
+    speakers,
     decisions: decisions.map((decision) => {
       const matched = findTranscriptLineForTimestamp(
         transcript,
@@ -93,17 +110,22 @@ export function mapPersistedSections(
         transcriptId: matched?.id,
       };
     }),
-    transcript: transcript.map((item) => ({
-      id: item.id,
-      speaker: (item.speaker === "Speaker 2"
-        ? "Speaker 2"
-        : "Speaker 1") as "Speaker 1" | "Speaker 2",
-      speakerName: item.speaker,
-      text: item.text,
-      timestampSec: Math.floor(item.startMs / 1000),
-      startMs: item.startMs,
-      endMs: item.endMs,
-    })),
+    transcript: transcript.map((item) => {
+      const speaker = item.speaker || UNCERTAIN_SPEAKER_LABEL;
+      const mappedName = speakerMappings[speaker]?.trim();
+      const speakerUncertain =
+        item.speakerUncertain === true || speaker === UNCERTAIN_SPEAKER_LABEL;
+      return {
+        id: item.id,
+        speaker,
+        ...(mappedName ? { speakerName: mappedName } : {}),
+        ...(speakerUncertain ? { speakerUncertain: true } : {}),
+        text: item.text,
+        timestampSec: Math.floor(item.startMs / 1000),
+        startMs: item.startMs,
+        endMs: item.endMs,
+      };
+    }),
   };
 }
 
@@ -112,7 +134,8 @@ export function detailToViewModel(detail: MeetingDetailDTO): MockMeeting {
   const mapped = mapPersistedSections(
     transcript,
     detail.decisions ?? [],
-    detail.actionItems ?? []
+    detail.actionItems ?? [],
+    detail.speakerMappings
   );
 
   return {
@@ -124,7 +147,8 @@ export function detailToViewModel(detail: MeetingDetailDTO): MockMeeting {
     durationSec: computeDurationSecFromTranscript(transcript),
     sourceMode: detail.sourceMode,
     status: detail.status,
-    speakers: [],
+    speakers: mapped.speakers,
+    speakerMappings: mapped.speakerMappings,
     summary: detail.summary ?? "",
     takeaways: detail.keyTakeaways ?? [],
     decisions: mapped.decisions,
