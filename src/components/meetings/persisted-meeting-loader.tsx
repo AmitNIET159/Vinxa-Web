@@ -1,14 +1,22 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, Database, RefreshCw } from "lucide-react";
 import { LiveRecordingWorkspace } from "@/components/live/live-recording-workspace";
-import { PostMeetingNotes } from "@/components/notes/post-meeting-notes";
+import {
+  PostMeetingNotes,
+  type NotesGenerationState,
+} from "@/components/notes/post-meeting-notes";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatMeetingDate } from "@/lib/format";
-import type { MeetingDetailDTO, MockMeeting } from "@/types/meeting";
+import { getOwnerToken } from "@/lib/owner-tokens";
+import type {
+  MeetingDetailDTO,
+  MockMeeting,
+  PersistedTranscriptItem,
+} from "@/types/meeting";
 
 interface PersistedMeetingLoaderProps {
   meetingId: string;
@@ -20,7 +28,36 @@ type LoaderState =
   | { kind: "ready"; meeting: MockMeeting }
   | { kind: "error"; status: number; message: string };
 
+function findTranscriptLineForTimestamp(
+  transcript: PersistedTranscriptItem[],
+  timestampMs: number
+): PersistedTranscriptItem | undefined {
+  if (transcript.length === 0 || !Number.isFinite(timestampMs)) {
+    return undefined;
+  }
+
+  const exactMatch = transcript.find((line) => line.startMs === timestampMs);
+  if (exactMatch) return exactMatch;
+
+  const rangeMatch = transcript.find(
+    (line) => timestampMs >= line.startMs && timestampMs <= line.endMs
+  );
+  if (rangeMatch) return rangeMatch;
+
+  let closest = transcript[0];
+  let bestDistance = Math.abs(closest.startMs - timestampMs);
+  for (let i = 1; i < transcript.length; i++) {
+    const distance = Math.abs(transcript[i].startMs - timestampMs);
+    if (distance < bestDistance) {
+      closest = transcript[i];
+      bestDistance = distance;
+    }
+  }
+  return closest;
+}
+
 function detailToViewModel(detail: MeetingDetailDTO): MockMeeting {
+  const transcript = detail.transcript ?? [];
   return {
     id: detail.id,
     shareToken: detail.shareToken ?? undefined,
@@ -32,11 +69,37 @@ function detailToViewModel(detail: MeetingDetailDTO): MockMeeting {
     status: detail.status,
     speakers: [],
     summary: detail.summary ?? "",
-    takeaways: [],
-    decisions: detail.decisions,
-    actionItems: detail.actionItems,
+    takeaways: detail.keyTakeaways ?? [],
+    decisions: (detail.decisions ?? []).map((decision) => {
+      const matched = findTranscriptLineForTimestamp(
+        transcript,
+        decision.timestampMs
+      );
+      return {
+        id: decision.id,
+        text: decision.text,
+        timestampSec: Math.floor(decision.timestampMs / 1000),
+        timestampMs: decision.timestampMs,
+        transcriptId: matched?.id,
+      };
+    }),
+    actionItems: (detail.actionItems ?? []).map((item) => {
+      const matched = findTranscriptLineForTimestamp(
+        transcript,
+        item.timestampMs
+      );
+      return {
+        id: item.id,
+        task: item.task,
+        owner: item.owner,
+        completed: item.completed,
+        timestampSec: Math.floor(item.timestampMs / 1000),
+        timestampMs: item.timestampMs,
+        transcriptId: matched?.id,
+      };
+    }),
     highlights: [],
-    transcript: detail.transcript.map((item) => ({
+    transcript: transcript.map((item) => ({
       id: item.id,
       speaker: item.speaker === "Speaker 2" ? "Speaker 2" : "Speaker 1",
       speakerName: item.speaker,
@@ -53,9 +116,82 @@ export function PersistedMeetingLoader({
   mode,
 }: PersistedMeetingLoaderProps) {
   const [state, setState] = useState<LoaderState>({ kind: "loading" });
+  const [notesGeneration, setNotesGeneration] = useState<NotesGenerationState>({
+    kind: "idle",
+  });
+
+  const isMountedRef = useRef(true);
+  const autoFinalizeAttemptedForRef = useRef<string | null>(null);
+  const inFlightFinalizeRef = useRef(false);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const finalizeNotes = useCallback(async () => {
+    if (inFlightFinalizeRef.current) return;
+
+    const ownerToken = getOwnerToken(meetingId)?.trim() ?? "";
+    if (!ownerToken) {
+      setNotesGeneration({
+        kind: "error",
+        message:
+          "You can only generate meeting notes from the browser that created this meeting.",
+      });
+      return;
+    }
+
+    inFlightFinalizeRef.current = true;
+    setNotesGeneration({ kind: "generating" });
+
+    try {
+      const response = await fetch(`/api/meetings/${meetingId}/finalize`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ownerToken }),
+      });
+
+      const data = (await response.json().catch(() => ({}))) as {
+        meeting?: MeetingDetailDTO;
+        error?: string;
+      };
+
+      if (!isMountedRef.current) return;
+
+      if (!response.ok || !data.meeting) {
+        setNotesGeneration({
+          kind: "error",
+          message:
+            data.error ??
+            "Could not generate meeting notes right now. Please retry.",
+        });
+        return;
+      }
+
+      setState({
+        kind: "ready",
+        meeting: detailToViewModel(data.meeting),
+      });
+      setNotesGeneration({ kind: "idle" });
+    } catch {
+      if (!isMountedRef.current) return;
+      setNotesGeneration({
+        kind: "error",
+        message: "Network error while generating meeting notes. Please retry.",
+      });
+    } finally {
+      inFlightFinalizeRef.current = false;
+    }
+  }, [meetingId]);
 
   const loadMeeting = useCallback(async () => {
     setState({ kind: "loading" });
+    setNotesGeneration({ kind: "idle" });
     try {
       const response = await fetch(`/api/meetings/${meetingId}`, {
         cache: "no-store",
@@ -64,6 +200,8 @@ export function PersistedMeetingLoader({
         meeting?: MeetingDetailDTO;
         error?: string;
       };
+
+      if (!isMountedRef.current) return;
 
       if (!response.ok || !data.meeting) {
         setState({
@@ -74,18 +212,34 @@ export function PersistedMeetingLoader({
         return;
       }
 
+      const detail = data.meeting;
       setState({
         kind: "ready",
-        meeting: detailToViewModel(data.meeting),
+        meeting: detailToViewModel(detail),
       });
+
+      const needsFinalization =
+        mode === "notes" &&
+        detail.transcript.length > 0 &&
+        detail.summary === null &&
+        detail.status !== "ready";
+
+      if (
+        needsFinalization &&
+        autoFinalizeAttemptedForRef.current !== meetingId
+      ) {
+        autoFinalizeAttemptedForRef.current = meetingId;
+        void finalizeNotes();
+      }
     } catch {
+      if (!isMountedRef.current) return;
       setState({
         kind: "error",
         status: 0,
         message: "Network error while loading this meeting.",
       });
     }
-  }, [meetingId]);
+  }, [finalizeNotes, meetingId, mode]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -155,5 +309,12 @@ export function PersistedMeetingLoader({
     return <LiveRecordingWorkspace meeting={state.meeting} isPersisted />;
   }
 
-  return <PostMeetingNotes meeting={state.meeting} isPersisted />;
+  return (
+    <PostMeetingNotes
+      meeting={state.meeting}
+      isPersisted
+      notesGeneration={notesGeneration}
+      onRetryFinalize={() => void finalizeNotes()}
+    />
+  );
 }

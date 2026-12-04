@@ -2,9 +2,9 @@ import * as dns from "node:dns";
 import { MongoClient, type Collection, type ObjectId } from "mongodb";
 import type {
   AudioSourceMode,
-  MeetingActionItem,
-  MeetingDecision,
   MeetingStatus,
+  PersistedActionItem,
+  PersistedDecisionItem,
   PersistedTranscriptItem,
 } from "@/types/meeting";
 
@@ -27,8 +27,9 @@ export interface MeetingDbDocument {
   updatedAt: Date;
   transcript: PersistedTranscriptItem[];
   summary: string | null;
-  decisions: MeetingDecision[];
-  actionItems: MeetingActionItem[];
+  keyTakeaways?: string[];
+  decisions: PersistedDecisionItem[];
+  actionItems: PersistedActionItem[];
   isShared: boolean;
   shareToken: string | null;
   ownerToken: string;

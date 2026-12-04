@@ -1,6 +1,6 @@
 export type AudioSourceMode = "tab_and_mic" | "mic_only";
 
-export type MeetingStatus = "recording" | "processing" | "completed";
+export type MeetingStatus = "recording" | "processing" | "ready" | "completed";
 
 export type SignalKind = "decision" | "action_item" | "question";
 
@@ -34,21 +34,37 @@ export interface TranscriptLine {
   };
 }
 
+export interface PersistedDecisionItem {
+  id: string;
+  text: string;
+  timestampMs: number;
+}
+
+export interface PersistedActionItem {
+  id: string;
+  task: string;
+  owner: string;
+  timestampMs: number;
+  completed: boolean;
+}
+
 export interface MeetingDecision {
   id: string;
   text: string;
   timestampSec: number;
-  transcriptId: string;
+  timestampMs?: number;
+  transcriptId?: string;
 }
 
 export interface MeetingActionItem {
   id: string;
   task: string;
   owner: string;
-  speaker: "Speaker 1" | "Speaker 2";
+  speaker?: "Speaker 1" | "Speaker 2";
   completed: boolean;
   timestampSec: number;
-  transcriptId: string;
+  timestampMs?: number;
+  transcriptId?: string;
 }
 
 export interface MockMeeting {
@@ -106,8 +122,9 @@ export interface MeetingDetailDTO {
   updatedAt: string;
   transcript: PersistedTranscriptItem[];
   summary: string | null;
-  decisions: MeetingDecision[];
-  actionItems: MeetingActionItem[];
+  keyTakeaways: string[];
+  decisions: PersistedDecisionItem[];
+  actionItems: PersistedActionItem[];
   isShared: boolean;
   shareToken: string | null;
 }

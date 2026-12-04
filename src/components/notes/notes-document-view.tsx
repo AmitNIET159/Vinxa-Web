@@ -2,16 +2,20 @@
 
 import { useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   Bookmark,
   CheckCircle2,
   Clock,
   ListChecks,
+  Loader2,
   Mic,
   MonitorSpeaker,
+  RotateCcw,
   Search,
   User,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -21,21 +25,35 @@ import {
   formatSourceModeLabel,
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { MeetingActionItem, MockMeeting } from "@/types/meeting";
+import type { MockMeeting } from "@/types/meeting";
+import type { NotesGenerationState } from "@/components/notes/post-meeting-notes";
 
 type TranscriptFilter = "all" | "Speaker 1" | "Speaker 2" | "highlighted";
 
 interface NotesDocumentViewProps {
   meeting: MockMeeting;
   readOnly?: boolean;
+  notesGeneration?: NotesGenerationState;
+  onRetryFinalize?: () => void;
 }
 
 export function NotesDocumentView({
   meeting,
   readOnly = false,
+  notesGeneration,
+  onRetryFinalize,
 }: NotesDocumentViewProps) {
-  const [actionItems, setActionItems] = useState<MeetingActionItem[]>(
-    meeting.actionItems
+  const [completedOverrides, setCompletedOverrides] = useState<
+    Record<string, boolean>
+  >({});
+  const actionItems = useMemo(
+    () =>
+      meeting.actionItems.map((item) =>
+        item.id in completedOverrides
+          ? { ...item, completed: completedOverrides[item.id] }
+          : item
+      ),
+    [meeting.actionItems, completedOverrides]
   );
   const [transcriptFilter, setTranscriptFilter] =
     useState<TranscriptFilter>("all");
@@ -66,30 +84,60 @@ export function NotesDocumentView({
     });
   }, [meeting.transcript, transcriptFilter, transcriptQuery]);
 
-  const jumpToTranscript = (transcriptId: string) => {
+  const jumpToTranscript = (targetRef: {
+    transcriptId?: string;
+    timestampMs?: number;
+    timestampSec: number;
+  }) => {
+    let resolvedId = targetRef.transcriptId;
+
+    if (
+      !resolvedId ||
+      !meeting.transcript.some((line) => line.id === resolvedId)
+    ) {
+      if (typeof targetRef.timestampMs === "number") {
+        const byMs =
+          meeting.transcript.find(
+            (line) => line.startMs === targetRef.timestampMs
+          ) ??
+          meeting.transcript.find(
+            (line) => line.timestampSec === targetRef.timestampSec
+          );
+        resolvedId = byMs?.id;
+      } else {
+        resolvedId = meeting.transcript.find(
+          (line) => line.timestampSec === targetRef.timestampSec
+        )?.id;
+      }
+    }
+
+    if (!resolvedId) return;
+    const targetId = resolvedId;
+
     setTranscriptFilter("all");
     setTranscriptQuery("");
 
     requestAnimationFrame(() => {
-      const target = lineRefs.current[transcriptId];
-      if (!target) return;
-      target.scrollIntoView({ behavior: "smooth", block: "center" });
-      setFocusedTranscriptId(transcriptId);
-      setTimeout(() => {
-        setFocusedTranscriptId((curr) =>
-          curr === transcriptId ? null : curr
-        );
-      }, 1400);
+      requestAnimationFrame(() => {
+        const target = lineRefs.current[targetId];
+        if (!target) return;
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        setFocusedTranscriptId(targetId);
+        setTimeout(() => {
+          setFocusedTranscriptId((curr) => (curr === targetId ? null : curr));
+        }, 1400);
+      });
     });
   };
 
   const toggleActionCompleted = (id: string) => {
     if (readOnly) return;
-    setActionItems((prev) =>
-      prev.map((item) =>
-        item.id === id ? { ...item, completed: !item.completed } : item
-      )
-    );
+    const current =
+      actionItems.find((item) => item.id === id)?.completed ?? false;
+    setCompletedOverrides((prev) => ({
+      ...prev,
+      [id]: !current,
+    }));
   };
 
   return (
@@ -166,11 +214,47 @@ export function NotesDocumentView({
                 <p className="text-[15px] leading-relaxed text-ink">
                   {meeting.summary}
                 </p>
+              ) : notesGeneration?.kind === "generating" ? (
+                <div
+                  role="status"
+                  className="flex items-center gap-3 rounded-xl border border-aqua/35 bg-ivory px-4 py-4 text-sm font-medium text-ink"
+                >
+                  <Loader2 className="size-4 shrink-0 animate-spin text-aqua" />
+                  <span>Generating summary, decisions, and action items…</span>
+                </div>
+              ) : notesGeneration?.kind === "error" ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-ink/25 bg-ivory px-4 py-3.5 text-sm text-ink"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <AlertCircle className="mt-0.5 size-4 shrink-0 text-ink" />
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-semibold text-ink">
+                        Unable to generate meeting notes
+                      </div>
+                      <p className="text-xs leading-relaxed text-ink-muted">
+                        {notesGeneration.message ??
+                          "Could not generate notes right now. Please retry."}
+                      </p>
+                    </div>
+                  </div>
+                  {onRetryFinalize && (
+                    <Button
+                      type="button"
+                      onClick={onRetryFinalize}
+                      className="h-8 rounded-lg bg-ink px-3 text-xs font-semibold text-ivory hover:bg-ink/90"
+                    >
+                      <RotateCcw className="size-3.5" />
+                      <span>Retry</span>
+                    </Button>
+                  )}
+                </div>
               ) : (
                 <div className="rounded-xl border border-dashed border-border bg-ivory px-4 py-4 text-sm text-ink-muted">
                   {meeting.status === "processing" ||
                   meeting.transcript.length > 0
-                    ? "Transcript saved. Generating meeting notes is the next step."
+                    ? "Transcript saved. Generating meeting notes is pending."
                     : "No transcript or summary recorded yet. Open Live View to capture audio and transcribe."}
                 </div>
               )}
@@ -228,7 +312,13 @@ export function NotesDocumentView({
                     </p>
                     <button
                       type="button"
-                      onClick={() => jumpToTranscript(decision.transcriptId)}
+                      onClick={() =>
+                        jumpToTranscript({
+                          transcriptId: decision.transcriptId,
+                          timestampMs: decision.timestampMs,
+                          timestampSec: decision.timestampSec,
+                        })
+                      }
                       className="shrink-0 rounded-lg border border-border bg-white px-2.5 py-1 font-mono text-xs font-medium text-ink transition-colors hover:border-aqua hover:bg-aqua/10"
                     >
                       @ {formatShortTimestamp(decision.timestampSec)}
@@ -307,9 +397,11 @@ export function NotesDocumentView({
                           <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-ivory px-2.5 py-0.5 font-medium text-ink">
                             <User className="size-3 text-ink-muted" />
                             <span>{item.owner}</span>
-                            <span className="text-ink-muted">
-                              ({item.speaker})
-                            </span>
+                            {item.speaker && (
+                              <span className="text-ink-muted">
+                                ({item.speaker})
+                              </span>
+                            )}
                           </span>
                         </div>
                       </div>
@@ -317,7 +409,13 @@ export function NotesDocumentView({
 
                     <button
                       type="button"
-                      onClick={() => jumpToTranscript(item.transcriptId)}
+                      onClick={() =>
+                        jumpToTranscript({
+                          transcriptId: item.transcriptId,
+                          timestampMs: item.timestampMs,
+                          timestampSec: item.timestampSec,
+                        })
+                      }
                       className="w-fit shrink-0 rounded-lg border border-border bg-ivory px-2.5 py-1 font-mono text-xs font-medium text-ink transition-colors hover:border-aqua hover:bg-aqua/10"
                     >
                       @ {formatShortTimestamp(item.timestampSec)}

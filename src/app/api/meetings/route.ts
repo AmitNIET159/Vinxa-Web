@@ -131,6 +131,7 @@ export async function POST(request: Request) {
       updatedAt: now,
       transcript: [],
       summary: null,
+      keyTakeaways: [],
       decisions: [],
       actionItems: [],
       isShared: false,

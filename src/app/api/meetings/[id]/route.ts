@@ -1,4 +1,3 @@
-import { timingSafeEqual } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { NextResponse, type NextRequest } from "next/server";
 import { toMeetingDetailDTO } from "@/lib/meeting-serializers";
@@ -6,18 +5,15 @@ import {
   getMeetingsCollection,
   MongoNotConfiguredError,
 } from "@/lib/mongodb";
+import { tokensMatch } from "@/lib/owner-token-server";
 import type { MeetingStatus, PersistedTranscriptItem } from "@/types/meeting";
 
-const VALID_STATUSES: MeetingStatus[] = ["recording", "processing", "completed"];
-
-function tokensMatch(expected: string, provided: string): boolean {
-  const expectedBuf = Buffer.from(expected, "utf8");
-  const providedBuf = Buffer.from(provided, "utf8");
-  if (expectedBuf.length !== providedBuf.length) {
-    return false;
-  }
-  return timingSafeEqual(expectedBuf, providedBuf);
-}
+const VALID_STATUSES: MeetingStatus[] = [
+  "recording",
+  "processing",
+  "ready",
+  "completed",
+];
 
 function sanitizeTranscriptItems(
   rawTranscript: unknown
@@ -224,7 +220,10 @@ export async function PATCH(
       !VALID_STATUSES.includes(payload.status as MeetingStatus)
     ) {
       return NextResponse.json(
-        { error: "status must be 'recording', 'processing', or 'completed'." },
+        {
+          error:
+            "status must be 'recording', 'processing', 'ready', or 'completed'.",
+        },
         { status: 400 }
       );
     }

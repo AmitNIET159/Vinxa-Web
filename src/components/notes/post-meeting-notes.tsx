@@ -28,12 +28,20 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { formatShortTimestamp } from "@/lib/format";
 import { getOwnerToken, removeOwnerToken } from "@/lib/owner-tokens";
 import type { MockMeeting } from "@/types/meeting";
+
+export interface NotesGenerationState {
+  kind: "idle" | "generating" | "error";
+  message?: string;
+}
 
 interface PostMeetingNotesProps {
   meeting: MockMeeting;
   isPersisted?: boolean;
+  notesGeneration?: NotesGenerationState;
+  onRetryFinalize?: () => void;
 }
 
 function buildMarkdownPreview(meeting: MockMeeting): string {
@@ -46,23 +54,45 @@ function buildMarkdownPreview(meeting: MockMeeting): string {
         ? meeting.speakers
             .map((s) => `${s.displayName} (${s.label})`)
             .join(", ")
-        : "Pending"
+        : meeting.transcript.length > 0
+          ? Array.from(
+              new Set(
+                meeting.transcript.map((line) => line.speakerName ?? line.speaker)
+              )
+            ).join(", ")
+          : "Pending"
     }`,
     ``,
     `## Executive Summary`,
     meeting.summary || "_No summary generated yet._",
     ``,
+    `## Key Takeaways`,
+    ...(meeting.takeaways.length > 0
+      ? meeting.takeaways.map((point) => `- ${point}`)
+      : ["_No key takeaways recorded yet._"]),
+    ``,
     `## Decisions`,
     ...(meeting.decisions.length > 0
-      ? meeting.decisions.map((d) => `- ${d.text}`)
+      ? meeting.decisions.map(
+          (d) => `- ${d.text} (@ ${formatShortTimestamp(d.timestampSec)})`
+        )
       : ["_No decisions recorded yet._"]),
     ``,
     `## Action Items`,
     ...(meeting.actionItems.length > 0
       ? meeting.actionItems.map(
-          (a) => `- [${a.completed ? "x" : " "}] ${a.task} — **${a.owner}**`
+          (a) =>
+            `- [${a.completed ? "x" : " "}] ${a.task} — **${a.owner}** (@ ${formatShortTimestamp(a.timestampSec)})`
         )
       : ["_No action items recorded yet._"]),
+    ``,
+    `## Transcript`,
+    ...(meeting.transcript.length > 0
+      ? meeting.transcript.map(
+          (line) =>
+            `- [${formatShortTimestamp(line.timestampSec)}] **${line.speakerName ?? line.speaker}:** ${line.text}`
+        )
+      : ["_No transcript recorded yet._"]),
   ];
   return lines.join("\n");
 }
@@ -70,6 +100,8 @@ function buildMarkdownPreview(meeting: MockMeeting): string {
 export function PostMeetingNotes({
   meeting,
   isPersisted = false,
+  notesGeneration,
+  onRetryFinalize,
 }: PostMeetingNotesProps) {
   const router = useRouter();
   const [shareOpen, setShareOpen] = useState(false);
@@ -248,7 +280,11 @@ export function PostMeetingNotes({
       </header>
 
       <main className="mx-auto max-w-6xl px-6 py-9 sm:py-10">
-        <NotesDocumentView meeting={meeting} />
+        <NotesDocumentView
+          meeting={meeting}
+          notesGeneration={notesGeneration}
+          onRetryFinalize={onRetryFinalize}
+        />
       </main>
 
       {/* Share Read-Only Link Dialog */}

@@ -411,7 +411,9 @@ export function MeetingsLedger() {
                           ? "Recording"
                           : meeting.status === "processing"
                             ? "Transcript Saved"
-                            : "Completed"}
+                            : meeting.status === "ready"
+                              ? "Ready"
+                              : "Completed"}
                       </Badge>
                     </div>
 

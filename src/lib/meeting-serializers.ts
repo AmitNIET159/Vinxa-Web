@@ -42,6 +42,7 @@ export function toMeetingDetailDTO(doc: DetailSourceDoc): MeetingDetailDTO {
     updatedAt: toIsoString(doc.updatedAt),
     transcript: doc.transcript ?? [],
     summary: doc.summary ?? null,
+    keyTakeaways: Array.isArray(doc.keyTakeaways) ? doc.keyTakeaways : [],
     decisions: doc.decisions ?? [],
     actionItems: doc.actionItems ?? [],
     isShared: Boolean(doc.isShared),
